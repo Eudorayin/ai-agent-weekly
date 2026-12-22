@@ -15,9 +15,22 @@ on:
         type: string
         default: '10'
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never cancel an in-flight Pages deployment: a failed or superseded publish
+# must leave the last good version online.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
   run:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -48,17 +61,48 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           NEWSLETTER_FROM: ${{ vars.NEWSLETTER_FROM }}
-          SITE_URL: ${{ vars.SITE_URL }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
         run: |
           ARGS="--limit ${{ inputs.limit || '10' }}"
           if [ "${{ inputs.send || 'true' }}" = "true" ]; then ARGS="$ARGS --send"; fi
-          npx tsx scripts/run-pipeline.ts $ARGS
+          npx tsx scripts/run-weekly.ts $ARGS
 
-      # SQLite lives on the runner, so the generated content is uploaded rather
-      # than persisted. Swap DATABASE_URL to a hosted Postgres to keep history.
+      # The freshly generated SQLite feeds the static export below, so the
+      # published site always reflects this week's collection.
+      - name: Build static site
+        env:
+          DATABASE_URL: file:./data/prod.db
+          NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
+          SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
+        run: |
+          npm run build
+          touch .next-site/.nojekyll
+
+      # SQLite lives on the runner, so the generated content is also uploaded
+      # as an artifact for inspection. Swap DATABASE_URL to a hosted Postgres
+      # to keep history across runs.
       - name: Upload database artifact
         uses: actions/upload-artifact@v4
         with:
           name: learn-from-github-db
           path: data/prod.db
           retention-days: 30
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .next-site
+
+  deploy:
+    needs: run
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
