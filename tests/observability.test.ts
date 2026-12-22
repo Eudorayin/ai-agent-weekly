@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sendAlert } from '../lib/alert';
+import { deliveryFailureAnnotation, sendAlert } from '../lib/alert';
 import {
   ANOMALY,
   buildAlert,
@@ -199,6 +199,48 @@ describe('告警投递与指标落盘', () => {
         server.close((error) => (error ? reject(error) : resolve())),
       );
     }
+  });
+
+  it('投递失败时生成 ::error:: 注解，让 Actions 页面标红告警通道故障', async () => {
+    const stub = (async () => new Response('bad', { status: 503 })) as unknown as typeof fetch;
+    const delivery = await sendAlert(
+      buildAlert(healthy),
+      { ALERT_WEBHOOK_URL: 'https://hooks.example.test/alert' },
+      stub,
+    );
+    const annotation = deliveryFailureAnnotation(delivery);
+    assert.ok(annotation, 'failed delivery must produce an annotation');
+    assert.match(annotation, /^::error::/);
+    assert.match(annotation, /Alert channel failed: webhook: HTTP 503/);
+  });
+
+  it('无通道配置时同样标红，注解携带 reason', async () => {
+    const delivery = await sendAlert(buildAlert(healthy), {});
+    const annotation = deliveryFailureAnnotation(delivery);
+    assert.ok(annotation);
+    assert.match(annotation, /::error::.*no alert channel configured/);
+  });
+
+  it('投递成功时不产生注解，避免噪声遮盖主流程', async () => {
+    const stub = (async () => new Response('ok', { status: 200 })) as unknown as typeof fetch;
+    const delivery = await sendAlert(
+      buildAlert(healthy),
+      { ALERT_WEBHOOK_URL: 'https://hooks.example.test/alert' },
+      stub,
+    );
+    assert.equal(deliveryFailureAnnotation(delivery), undefined);
+  });
+
+  it('注解对 % CR LF 做百分号编码，保证单行注解不被注入', () => {
+    const annotation = deliveryFailureAnnotation({
+      delivered: false,
+      channels: [],
+      errors: ['webhook: bad\nsecond line 100%'],
+    });
+    assert.ok(annotation);
+    assert.match(annotation, /%0A/);
+    assert.match(annotation, /100%25/);
+    assert.ok(!annotation?.includes('\n'), 'annotation must stay on one line');
   });
 
   it('writeMetrics 同时写入指标文件与 GitHub step summary', () => {
