@@ -107,11 +107,13 @@ jobs:
       # SQLite lives on the runner, so the generated content is also uploaded
       # as an artifact for inspection. Swap DATABASE_URL to a hosted Postgres
       # to keep history across runs.
+      # DATABASE_URL is relative to prisma/schema.prisma, so the file lands in
+      # prisma/data/prod.db rather than the repo-root data directory.
       - name: Upload database artifact
         uses: actions/upload-artifact@v4
         with:
           name: learn-from-github-db
-          path: data/prod.db
+          path: prisma/data/prod.db
           retention-days: 30
 
       - name: Upload Pages artifact
