@@ -150,6 +150,7 @@ npm run typecheck  # TypeScript 类型检查
 | `digest.test.ts` | `lib/digest.ts` 三类数据源的字段映射、`toDigestItems()` 汇总与出口截断 |
 | `ai-output.test.ts` | AI 畸形输出兜底：字段缺失、`takeaways` 爆炸成 525 条、超长文本、非数组 JSON |
 | `views.test.ts` | NEW 标记透传（`isNew`）与语言版本缺失时回退英文 |
+| `observability.test.ts` | 异常判定、指标汇总、webhook 适配与告警通道失败降级 |
 
 CI 分两处，均由 GitHub Actions 自动执行：
 
@@ -169,6 +170,22 @@ npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静
 - **失败保留上一版**：测试失败、采集/构建失败、或采集后三类数据合计为 0 条时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。SQLite 同时作为 artifact 上传供排查，而非提交进仓库。
 - **跨次保留历史**：当前 SQLite 由 runner 临时生成。若要保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
 
+## 可观测性与告警（P2）
+
+每次 pipeline 都会记录关键指标（采集条数、耗时、异常数与异常码），写入 `$GITHUB_STEP_SUMMARY` 与 `pipeline-metrics` artifact；`notify` job 以 `if: always()` 运行，覆盖采集失败、AI 输出异常、数据量为 0、构建或发布失败的完整链路，并在异常时推送告警。告警通道未配置时只打 warning，永不阻断主流程。
+
+配置任一通道即可收到通知（可同时配置）：
+
+| 配置项 | 类型 | 说明 |
+|---|---|---|
+| `ALERT_WEBHOOK_URL` | Secret | 接收 POST JSON 的 webhook 地址 |
+| `ALERT_WEBHOOK_FORMAT` | 变量 | `generic`（默认）/ `feishu` / `dingtalk`，自动适配飞书、钉钉文本消息格式 |
+| `ALERT_EMAIL_TO` | 变量 | 告警收件邮箱，多个用英文逗号分隔 |
+| `RESEND_API_KEY` | Secret | 邮件通道所需（与订阅发信共用） |
+| `NEWSLETTER_FROM` | 变量 | 发件人，未设置时使用默认占位 |
+
+异常码固定为 `COLLECTION_FAILED`、`AI_OUTPUT_ANOMALY`、`NO_DATA`、`WORKFLOW_FAILURE`，便于按码检索与过滤。要验证告警链路，可在 `workflow_dispatch` 时临时制造一次数据源失败（例如把 `TOKENHUB_API_KEY` 留空），观察 `notify` job 是否按配置通道发出通知。
+
 ## 目录结构
 
 ```
@@ -183,6 +200,8 @@ lib/
   hackernews.ts         HN Algolia API 抓取解析（新增）
   markdown.ts           极简 Markdown → HTML
   email.ts              Resend 发送 + 邮件模板
+  observability.ts      指标汇总、异常判定与告警消息构造（纯逻辑 + 落盘）
+  alert.ts              webhook / 邮件告警投递，无配置时优雅降级
   validate.ts           共享校验规则：hasText / safeNumber / safeUrl / clampList / clampText
   db.ts, week.ts        Prisma 客户端、周次工具
   locale.ts             语言切换（cookie）
@@ -191,15 +210,17 @@ scripts/run-weekly.ts   总调度：进程内调三条采集函数 + 生成三�
 scripts/run-pipeline.ts 项目 CLI 薄封装（采集 + 项目单板块周刊，旧入口保留）
 scripts/run-papers.ts   论文 CLI 薄封装（新增）
 scripts/run-stories.ts  资讯 CLI 薄封装（新增）
+scripts/report-alert.ts  always-on 告警上报：读取指标并按异常推送通知
 scripts/verify-validation.ts  只读校验验证器：不写库、不调 AI，验证两层校验与边界行为
 tests/                  node:test 自动化测试套件（npm test，零新增依赖）
   validate.test.ts      共享校验阈值与边界行为
   digest.test.ts        三类数据源 → DigestItem 转换与出口截断
   ai-output.test.ts     AI 畸形输出兜底
   views.test.ts         NEW 标记透传与语言回退
+  observability.test.ts 异常判定、指标汇总与告警降级
 .github/workflows/
   ci.yml                push / PR 回归测试 + 静态导出检查
-  weekly-pipeline.yml   每周采集 → 静态重建 → GitHub Pages 发布（含测试门禁与空数据保护）
+  weekly-pipeline.yml   每周采集 → 静态重建 → GitHub Pages 发布 + 异常告警
 ```
 
 ## 数据校验（两层守门）
