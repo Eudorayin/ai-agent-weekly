@@ -165,7 +165,7 @@ CI 分两处，均由 GitHub Actions 自动执行：
 npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静态导出 → GitHub Pages 发布
 ```
 
-- **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时通过 `NEXT_PUBLIC_BASE_PATH=/ai-agent-weekly` 注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。
+- **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时的 `NEXT_PUBLIC_BASE_PATH` 优先取仓库变量 `BASE_PATH`，否则从仓库名推导（本项目即 `/ai-agent-weekly`），据此注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。依赖与 Actions 版本由 `.github/dependabot.yml` 每周检查并自动提 PR。
 - **Secret / 变量**：要把 `TOKENHUB_API_KEY` 加为仓库 Secret；要发邮件再加 `RESEND_API_KEY`（Secret）与 `NEWSLETTER_FROM`（变量）；`SITE_URL` 为可选变量。本地直接运行不需要任何 Secret。
 - **失败保留上一版**：测试失败、采集/构建失败、或采集后三类数据合计为 0 条时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。SQLite 同时作为 artifact 上传供排查，而非提交进仓库。
 - **跨次保留历史**：当前 SQLite 由 runner 临时生成。若要保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
