@@ -188,6 +188,38 @@ npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静
 
 已实测：2026-12-22 手动 `workflow_dispatch`（留空 `TOKENHUB_API_KEY` 制造失败，run `51001182049`），`notify` job 在约 1 分钟内成功投递告警邮件，链路 `失败 → 指标 artifact → 告警通知` 打通。
 
+### 心跳检查：谁在监控监控者（B2）
+
+上面的告警只有在 workflow 真的跑起来时才会发出。GitHub 会停用长期无活动仓库的定时任务，一旦 cron 被暂停，站点和告警会一起安静下来——**不能再写一个 GitHub cron 去盯它，因为会一起被停**。因此检测必须来自「不归 GitHub 管」的外部时钟：
+
+- **自动拨测（推荐）**：在任意外部定时环境（自有服务器 crontab、云函数、免费 cron 服务）每天跑一次下面这段脚本。它读的是 GitHub 公开 REST API，不触发任何 Actions；超过阈值时由**外部机器自己的通道**发通知（邮件 / webhook / 手机推送）。
+- **人工兜底**：每周二看一眼线上首页的最新一期日期；或在本地执行同样的发布时间检查。
+
+判定逻辑与 `HEARTBEAT_MAX_AGE_DAYS = 10`（`lib/observability.ts` 的 `heartbeatStatus()`）一致：每周一 13:00 UTC 跑一次，7 天周期 + 容忍漏跑一周 + 3 天缓冲 = 10 天；单次偶发延迟不会误报，真正停摆则在错过一周后几天内被发现。
+
+```bash
+#!/usr/bin/env bash
+# 放在外部定时环境每天执行一次（Linux / GNU date）
+set -euo pipefail
+REPO="Eudorayin/ai-agent-weekly"
+MAX_AGE_DAYS=10
+LAST=$(curl -fsS "https://api.github.com/repos/$REPO/actions/workflows/weekly-pipeline.yml/runs?status=success&per_page=1" \
+  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+      const r=JSON.parse(s).workflow_runs?.[0];
+      if(!r){console.error('no successful weekly-pipeline run');process.exit(1)}
+      console.log(r.created_at);
+    })")
+AGE=$(( ( $(date -u +%s) - $(date -u -d "$LAST" +%s) ) / 86400 ))
+if [ "$AGE" -gt "$MAX_AGE_DAYS" ]; then
+  echo "HEARTBEAT STALE: weekly-pipeline 上次成功运行在 $AGE 天前 ($LAST)" >&2
+  # 在此接外部通知渠道（邮件 / webhook / 手机推送）
+  exit 1
+fi
+echo "HEARTBEAT OK: $AGE 天前 ($LAST)"
+```
+
+`curl` 失败、无成功运行记录、时间戳损坏都会让脚本非 0 退出，按「需要人工检查」处理，不伪装成健康。若要把阈值改得更紧或更松，同步修改 `HEARTBEAT_MAX_AGE_DAYS` 与脚本里的 `MAX_AGE_DAYS`。
+
 ## 目录结构
 
 ```

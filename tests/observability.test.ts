@@ -19,6 +19,8 @@ import {
   formatSummary,
   hasBlockingAnomaly,
   hasData,
+  HEARTBEAT_MAX_AGE_DAYS,
+  heartbeatStatus,
   shouldAlert,
   toJsonLine,
   totalCount,
@@ -288,5 +290,34 @@ describe('告警投递与指标落盘', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('心跳新鲜度自检（B2）', () => {
+  const now = new Date('2026-12-22T13:00:00.000Z');
+
+  it('默认阈值容忍一次漏跑：7 天前成功仍判健康，超过 10 天判停摆', () => {
+    assert.equal(HEARTBEAT_MAX_AGE_DAYS, 10);
+    assert.equal(heartbeatStatus('2026-12-15T13:00:00.000Z', now).ok, true);
+    assert.equal(heartbeatStatus('2026-12-12T13:00:00.000Z', now).ok, true);
+    const stale = heartbeatStatus('2026-12-11T13:00:00.000Z', now);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.ageDays, 11);
+    assert.match(stale.reason, /11 days ago/);
+  });
+
+  it('从未成功运行或时间戳损坏时按停摆处理，不伪装成健康', () => {
+    for (const value of [null, undefined, '', 'not-a-date']) {
+      const status = heartbeatStatus(value, now);
+      assert.equal(status.ok, false);
+      assert.equal(status.ageDays, null);
+    }
+  });
+
+  it('支持外部拨测自定义阈值，且未来时间戳不算停摆', () => {
+    assert.equal(heartbeatStatus('2026-12-20T13:00:00.000Z', now, 3).ok, true);
+    assert.equal(heartbeatStatus('2026-12-18T13:00:00.000Z', now, 3).ok, false);
+    assert.equal(heartbeatStatus('2026-12-20T13:00:00.000Z', now, 3).ageDays, 2);
+    assert.equal(heartbeatStatus('2026-12-23T13:00:00.000Z', now).ok, true);
   });
 });

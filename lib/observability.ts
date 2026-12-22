@@ -118,6 +118,49 @@ export function hasBlockingAnomaly(metrics: PipelineMetrics): boolean {
   );
 }
 
+/**
+ * Heartbeat freshness check for issue #7 B2 ("监控监控者").
+ * The weekly cron runs every Monday 13:00 UTC; when GitHub disables cron on an
+ * inactive repo, no workflow can notice its own silence. This pure helper lets
+ * an EXTERNAL scheduler evaluate the age of the last successful pipeline run.
+ * 10 days = 7-day cadence + one missed run + 3 days of slack, so a single slow
+ * week never triggers a false alarm while a stalled cron is caught promptly.
+ */
+export const HEARTBEAT_MAX_AGE_DAYS = 10;
+
+export type HeartbeatStatus = {
+  ok: boolean;
+  ageDays: number | null;
+  reason: string;
+};
+
+export function heartbeatStatus(
+  lastSuccessAt: string | null | undefined,
+  now: Date = new Date(),
+  maxAgeDays: number = HEARTBEAT_MAX_AGE_DAYS,
+): HeartbeatStatus {
+  if (!lastSuccessAt) {
+    return { ok: false, ageDays: null, reason: 'no successful pipeline run recorded' };
+  }
+  const timestamp = Date.parse(lastSuccessAt);
+  if (!Number.isFinite(timestamp)) {
+    return { ok: false, ageDays: null, reason: `invalid timestamp: ${lastSuccessAt}` };
+  }
+  const ageMs = now.getTime() - timestamp;
+  const ageDays = Math.floor(ageMs / 86_400_000);
+  if (ageMs < 0) {
+    return { ok: true, ageDays, reason: 'run timestamp is in the future; check clock skew' };
+  }
+  if (ageDays > maxAgeDays) {
+    return {
+      ok: false,
+      ageDays,
+      reason: `last successful run was ${ageDays} days ago (limit ${maxAgeDays} days)`,
+    };
+  }
+  return { ok: true, ageDays, reason: `last successful run was ${ageDays} days ago` };
+}
+
 export function formatSummary(metrics: PipelineMetrics): string {
   const lines = [
     `AI Agent Weekly pipeline — ${metrics.status.toUpperCase()} (${metrics.week})`,
