@@ -22,6 +22,14 @@ import { prisma } from '../lib/db';
 import { toDigestItems } from '../lib/digest';
 import { buildEmailHtml, sendIssue } from '../lib/email';
 import { renderMarkdown } from '../lib/markdown';
+import {
+  ANOMALY,
+  detectAnomalies,
+  runUrlFromEnv,
+  writeMetrics,
+  type PipelineCounts,
+  type PipelineMetrics,
+} from '../lib/observability';
 import { weekOf } from '../lib/week';
 
 type Options = {
@@ -74,6 +82,59 @@ function parseArgs(argv: string[]): Options {
   return opts;
 }
 
+const startedAt = new Date();
+const startedMs = Date.now();
+const sourceFailures: string[] = [];
+const aiAnomalies: string[] = [];
+let counts: PipelineCounts = { repos: 0, papers: 0, stories: 0 };
+let fatalError: string | undefined;
+
+function currentMetrics(): PipelineMetrics {
+  const finishedAt = new Date();
+  const anomalies = detectAnomalies({ counts, sourceFailures, aiAnomalies });
+  if (fatalError) anomalies.unshift(`${ANOMALY.WORKFLOW_FAILURE}: ${fatalError}`);
+  return {
+    week: weekOf(),
+    status: fatalError || anomalies.length > 0 ? 'failure' : 'success',
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: finishedAt.getTime() - startedMs,
+    counts,
+    anomalies,
+    ...(fatalError ? { error: fatalError } : {}),
+    ...runUrlFromEnv(process.env),
+  };
+}
+
+/** One flaky source must not stop the other two, but it must be reported. */
+async function collectStage(name: string, run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    sourceFailures.push(`${name}: ${message}`);
+    console.error(`     [${name}] collection failed: ${message}`);
+  }
+}
+
+function checkDraftAnomalies(draft: {
+  title: string;
+  subtitle: string;
+  markdown: string;
+}): string[] {
+  const issues: string[] = [];
+  if (!draft.title?.trim()) issues.push('empty title');
+  if (!draft.markdown?.trim()) issues.push('empty markdown');
+  if (draft.title && draft.title.length > 200) issues.push(`title too long (${draft.title.length})`);
+  if (draft.markdown && draft.markdown.length < 100) {
+    issues.push(`markdown suspiciously short (${draft.markdown.length} chars)`);
+  }
+  if (draft.markdown && draft.markdown.length > 50_000) {
+    issues.push(`markdown suspiciously long (${draft.markdown.length} chars)`);
+  }
+  return issues;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const week = weekOf();
@@ -91,23 +152,23 @@ async function main() {
   if (!opts.rebuildIssue) {
     // ---- Stage 1: repos (collection only — this dispatcher owns the newsletter)
     console.log(`[1/4] Collecting repositories (limit ${opts.limit})...`);
-    await collectRepos(
-      { limit: opts.limit, force: opts.force, zh: opts.zh },
-      week,
+    await collectStage('repos', () =>
+      collectRepos({ limit: opts.limit, force: opts.force, zh: opts.zh }, week),
     );
 
     // ---- Stage 2: papers
     console.log(`\n[2/4] Collecting papers (${opts.papers} from ${opts.category})...`);
-    await collectPapers(
-      { limit: opts.papers, category: opts.category, force: opts.force, zh: opts.zh },
-      week,
+    await collectStage('papers', () =>
+      collectPapers(
+        { limit: opts.papers, category: opts.category, force: opts.force, zh: opts.zh },
+        week,
+      ),
     );
 
     // ---- Stage 3: Hacker News discussions
     console.log(`\n[3/4] Collecting Hacker News stories (${opts.stories})...`);
-    await collectStories(
-      { limit: opts.stories, force: opts.force, zh: opts.zh },
-      week,
+    await collectStage('stories', () =>
+      collectStories({ limit: opts.stories, force: opts.force, zh: opts.zh }, week),
     );
   } else {
     console.log('[1-3/4] --rebuild-issue: skipping collection, using stored rows only.');
@@ -127,6 +188,11 @@ async function main() {
     where: { weekOf: week },
     orderBy: { rank: 'asc' },
   });
+  counts = {
+    repos: weekRepos.length,
+    papers: weekPapers.length,
+    stories: weekStories.length,
+  };
 
   if (weekRepos.length === 0 && weekPapers.length === 0 && weekStories.length === 0) {
     console.log('     No repos, papers or stories stored for this week — skipping newsletter.');
@@ -154,6 +220,7 @@ async function main() {
   }
 
   const draft = await writeNewsletterFromDigest(items, week);
+  aiAnomalies.push(...checkDraftAnomalies(draft));
   // Weekend Build must point at a real repo; fall back to the first one if the
   // model returns a non-buildable id (e.g. a paper) or a hallucinated name.
   const featured =
@@ -208,7 +275,11 @@ async function deliver(
 
 main()
   .catch((error) => {
-    console.error(`\nWeekly dispatcher failed: ${error.message}\n`);
+    fatalError = error instanceof Error ? error.message : String(error);
+    console.error(`\nWeekly dispatcher failed: ${fatalError}\n`);
     process.exitCode = 1;
   })
-  .finally(() => prisma.$disconnect());
+  .finally(() => {
+    writeMetrics(currentMetrics(), process.env);
+    return prisma.$disconnect();
+  });

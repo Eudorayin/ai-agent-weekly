@@ -64,6 +64,7 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           NEWSLETTER_FROM: ${{ vars.NEWSLETTER_FROM }}
           SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
+          PIPELINE_METRICS_FILE: .pipeline-metrics.json
         run: |
           ARGS="--limit ${{ inputs.limit || '10' }}"
           if [ "${{ inputs.send || 'true' }}" = "true" ]; then ARGS="$ARGS --send"; fi
@@ -113,6 +114,17 @@ jobs:
         with:
           path: .next-site
 
+      # Metrics survive even when collection or build failed, so the alert job
+      # can report collected counts and anomalies instead of a blank failure.
+      - name: Upload metrics artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-metrics
+          path: .pipeline-metrics.json
+          if-no-files-found: ignore
+          retention-days: 30
+
   deploy:
     needs: run
     if: needs.run.outputs.publish == 'true'
@@ -127,3 +139,39 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # Always-on observer: fires when collection, AI output, data volume, build or
+  # deploy goes wrong. Alerting is best-effort and never blocks the pipeline.
+  notify:
+    needs: [run, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Download metrics artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pipeline-metrics
+          path: .
+        continue-on-error: true
+
+      - name: Report alert on anomaly or failure
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_WEBHOOK_FORMAT: ${{ vars.ALERT_WEBHOOK_FORMAT }}
+          ALERT_EMAIL_TO: ${{ vars.ALERT_EMAIL_TO }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          NEWSLETTER_FROM: ${{ vars.NEWSLETTER_FROM }}
+          PIPELINE_METRICS_FILE: .pipeline-metrics.json
+          PIPELINE_JOB_RESULTS: ${{ needs.run.result }},${{ needs.deploy.result }}
+        run: npx tsx scripts/report-alert.ts
