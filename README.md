@@ -153,7 +153,7 @@ npm run typecheck  # TypeScript 类型检查
 
 CI 分两处，均由 GitHub Actions 自动执行：
 
-- `.github/workflows/ci.yml`：每次 `push` 与 `pull_request` 跑 `npm ci` + `npm test`，再以空库验证一次带 Pages `basePath` 的静态导出；
+- `.github/workflows/ci.yml`：每次 `push` 与 `pull_request` 跑 `npm ci` + `npm test`，再用最小样本数据验证一次带 Pages `basePath` 的静态导出；
 - `.github/workflows/weekly-pipeline.yml`：每周定时与手动触发时，在采集前先跑 `npm test`，测试不过则整条流水线停止，不带病采集。
 
 ## 定时自动运行与发布闭环（采集 → 发布）
