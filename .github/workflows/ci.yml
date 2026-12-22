@@ -19,3 +19,16 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Prepare database for static export
+        env:
+          DATABASE_URL: file:./data/prod.db
+        run: |
+          mkdir -p data
+          npx prisma db push --skip-generate
+
+      - name: Verify static export (with Pages basePath)
+        env:
+          DATABASE_URL: file:./data/prod.db
+          NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
+        run: npm run build

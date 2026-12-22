@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      publish: ${{ steps.data_check.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,9 +69,26 @@ jobs:
           if [ "${{ inputs.send || 'true' }}" = "true" ]; then ARGS="$ARGS --send"; fi
           npx tsx scripts/run-weekly.ts $ARGS
 
+      # Never publish an empty site over a good one: GitHub may flake or the
+      # API key may be missing, and the last live edition should stay online.
+      - name: Guard against empty collection
+        id: data_check
+        env:
+          DATABASE_URL: file:./data/prod.db
+        run: |
+          COUNT=$(npx tsx -e 'import { prisma } from "./lib/db"; (async () => { const n = await prisma.repo.count() + await prisma.paper.count() + await prisma.story.count(); console.log(n); await prisma.$disconnect(); })();')
+          echo "Collected rows: $COUNT"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::warning::No data collected; skipping publish to keep the last good site online."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # The freshly generated SQLite feeds the static export below, so the
       # published site always reflects this week's collection.
       - name: Build static site
+        if: steps.data_check.outputs.publish == 'true'
         env:
           DATABASE_URL: file:./data/prod.db
           NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
@@ -89,12 +108,14 @@ jobs:
           retention-days: 30
 
       - name: Upload Pages artifact
+        if: steps.data_check.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: .next-site
 
   deploy:
     needs: run
+    if: needs.run.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
