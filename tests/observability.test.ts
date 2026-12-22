@@ -7,6 +7,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sendAlert } from '../lib/alert';
@@ -165,6 +166,39 @@ describe('告警投递与指标落盘', () => {
     );
     assert.equal(delivery.delivered, false);
     assert.match(delivery.errors[0], /HTTP 503/);
+  });
+
+  it('真实 HTTP 投递到本地 webhook 并收到结构化 JSON', async () => {
+    let received: { method?: string; body: Record<string, unknown> } | undefined;
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk: Buffer) => {
+        body += chunk.toString('utf8');
+      });
+      req.on('end', () => {
+        received = { method: req.method, body: JSON.parse(body) as Record<string, unknown> };
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no listening port');
+
+    try {
+      const delivery = await sendAlert(buildAlert(healthy), {
+        ALERT_WEBHOOK_URL: `http://127.0.0.1:${address.port}/alert`,
+      });
+      assert.equal(delivery.delivered, true);
+      assert.deepEqual(delivery.channels, ['webhook']);
+      assert.equal(received?.method, 'POST');
+      assert.equal(received?.body.event, 'pipeline_alert');
+      assert.equal(received?.body.total, 25);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it('writeMetrics 同时写入指标文件与 GitHub step summary', () => {
