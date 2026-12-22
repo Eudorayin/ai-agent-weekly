@@ -182,9 +182,11 @@ npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静
 | `ALERT_WEBHOOK_FORMAT` | 变量 | `generic`（默认）/ `feishu` / `dingtalk`，自动适配飞书、钉钉文本消息格式 |
 | `ALERT_EMAIL_TO` | 变量 | 告警收件邮箱，多个用英文逗号分隔 |
 | `RESEND_API_KEY` | Secret | 邮件通道所需（与订阅发信共用） |
-| `NEWSLETTER_FROM` | 变量 | 发件人，未设置时使用默认占位 |
+| `NEWSLETTER_FROM` | 变量 | 发件人；若用 Resend 沙箱 `onboarding@resend.dev`，只能发往注册邮箱，其他收件人需先验证自有域名 |
 
 异常码固定为 `COLLECTION_FAILED`、`AI_OUTPUT_ANOMALY`、`NO_DATA`、`WORKFLOW_FAILURE`，便于按码检索与过滤。要验证告警链路，可在 `workflow_dispatch` 时临时制造一次数据源失败（例如把 `TOKENHUB_API_KEY` 留空），观察 `notify` job 是否按配置通道发出通知。
+
+已实测：2026-12-22 手动 `workflow_dispatch`（留空 `TOKENHUB_API_KEY` 制造失败，run `51001182049`），`notify` job 在约 1 分钟内成功投递告警邮件，链路 `失败 → 指标 artifact → 告警通知` 打通。
 
 ## 目录结构
 
