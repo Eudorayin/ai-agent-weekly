@@ -1,0 +1,37 @@
+# Claude Code local settings
+.claude/settings.local.json
+
+# dependencies
+node_modules/
+
+# next.js
+.next/
+.next-export/
+.next-site/
+site-dist/
+out/
+next-env.d.ts
+
+# env
+.env
+.env.local
+.env*.local
+
+# database
+*.db
+*.db-journal
+*.db.before-*
+data/
+
+# build / cache
+*.tsbuildinfo
+
+# dev backups / scratch (not part of the deliverable)
+_backup_*/
+_removed_backup/
+_static_export_backup/
+verify-stability.ts
+*.bak
+
+# macOS
+.DS_Store

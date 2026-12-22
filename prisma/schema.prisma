@@ -1,0 +1,212 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// One analyzed trending repository for a given week.
+/// JSON-shaped fields are stored as serialized strings so the schema stays
+/// portable between SQLite and Postgres.
+model Repo {
+  id          String @id @default(cuid())
+  fullName    String
+  owner       String
+  name        String
+  url         String
+  weekOf      String
+
+  description String?
+  language    String?
+  stars       Int     @default(0)
+  starsGained Int     @default(0)
+  forks       Int     @default(0)
+
+  summary       String
+  whyItMatters  String
+  technologies  String
+  tags          String
+
+  learnTopics    String
+  difficulty     String
+  learningPath   String
+
+  cloneTitle       String
+  cloneDescription String
+  cloneFeatures    String
+  cloneStack       String
+  cloneDifficulty  String
+  cloneTimeEstimate String
+
+  rank      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  issues  Issue[]      @relation("FeaturedRepo")
+  locales RepoLocale[]
+
+  @@unique([fullName, weekOf])
+  @@index([weekOf])
+}
+
+/// A non-English edition of a repo's generated content, written directly from
+/// the source material rather than translated. English lives on Repo itself
+/// and doubles as the fallback when an edition is missing.
+model RepoLocale {
+  id     String @id @default(cuid())
+  repoId String
+  locale String
+  repo   Repo   @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  summary      String
+  whyItMatters String
+  learnTopics  String
+  learningPath String
+
+  cloneTitle        String
+  cloneDescription  String
+  cloneFeatures     String
+  cloneTimeEstimate String
+
+  createdAt DateTime @default(now())
+
+  @@unique([repoId, locale])
+}
+
+/// A generated weekly newsletter issue.
+model Issue {
+  id       String  @id @default(cuid())
+  slug     String  @unique
+  weekOf   String  @unique
+  title    String
+  subtitle String
+  markdown String
+  html     String
+
+  featuredRepoId String?
+  featuredRepo   Repo?   @relation("FeaturedRepo", fields: [featuredRepoId], references: [id])
+
+  sentAt       DateTime?
+  recipientCount Int     @default(0)
+  createdAt    DateTime  @default(now())
+}
+
+model Subscriber {
+  id             String    @id @default(cuid())
+  email          String    @unique
+  createdAt      DateTime  @default(now())
+  unsubscribedAt DateTime?
+}
+
+/// One analyzed arXiv paper for a given week. arXiv supplies the abstract and
+/// metadata directly, so there is no "enrich" step like GitHub repos need.
+/// JSON-shaped fields are serialized strings for SQLite/Postgres portability.
+model Paper {
+  id          String @id @default(cuid())
+  arxivId     String
+  title       String
+  authors     String
+  url         String
+  pdfUrl      String
+  category    String
+  published   String
+  weekOf      String
+
+  summary       String
+  whyItMatters  String
+  coreIdea      String
+  concepts      String
+  difficulty    String
+  readingPath   String
+
+  tryTitle       String
+  tryDescription String
+  trySteps       String
+  tryTimeEstimate String
+
+  rank      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  locales PaperLocale[]
+
+  @@unique([arxivId, weekOf])
+  @@index([weekOf])
+}
+
+/// A non-English edition of a paper's generated content, written directly
+/// from the abstract rather than translated.
+model PaperLocale {
+  id       String @id @default(cuid())
+  paperId  String
+  locale   String
+  paper    Paper  @relation(fields: [paperId], references: [id], onDelete: Cascade)
+
+  titleZh       String?
+  summary       String
+  whyItMatters  String
+  coreIdea      String
+  concepts      String
+  readingPath   String
+
+  tryTitle       String
+  tryDescription String
+  trySteps       String
+  tryTimeEstimate String
+
+  createdAt DateTime @default(now())
+
+  @@unique([paperId, locale])
+}
+
+/// One analyzed Hacker News front-page story for a given week. HN supplies the
+/// title and metadata via its Algolia API; url may be empty (Ask HN), in which
+/// case hnUrl points at the discussion itself. JSON fields are serialized
+/// strings for SQLite/Postgres portability.
+model Story {
+  id        String @id @default(cuid())
+  objectId  String
+  title     String
+  url       String
+  hnUrl     String
+  author    String
+  points    Int    @default(0)
+  comments  Int    @default(0)
+  published String
+  weekOf    String
+
+  summary       String
+  whyItMatters  String
+  takeaways     String
+  discussion    String
+  tryTitle      String
+  tryDescription String
+
+  rank      Int      @default(0)
+  createdAt DateTime @default(now())
+
+  locales StoryLocale[]
+
+  @@unique([objectId, weekOf])
+  @@index([weekOf])
+}
+
+/// A non-English edition of a story's generated content, written directly from
+/// the source rather than translated.
+model StoryLocale {
+  id      String @id @default(cuid())
+  storyId String
+  locale  String
+  story   Story  @relation(fields: [storyId], references: [id], onDelete: Cascade)
+
+  summary       String
+  whyItMatters  String
+  takeaways     String
+  discussion    String
+  tryTitle      String
+  tryDescription String
+
+  createdAt DateTime @default(now())
+
+  @@unique([storyId, locale])
+}

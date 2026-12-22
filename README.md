@@ -1,0 +1,180 @@
+# AI Agent Weekly（基于 learn-from-github 二次开发）
+
+> 把 GitHub 本周热门项目、arXiv 前沿论文与 Hacker News 热门讨论三处数据源，用 AI 加工成「学习材料」，生成中英双语周刊并展示在网页上。
+
+本项目基于开源项目 [viviannnl/learn-from-github](https://github.com/viviannnl/learn-from-github) 二次开发，在其「trending 仓库 → AI 分析 → 周刊 → 网页」骨架上做了本土化与工程稳定性改造。原始项目版权归原作者所有。
+
+## 与原项目的差异（本次改造）
+
+| 方面 | 原项目 | 本项目 |
+|---|---|---|
+| AI 大脑 | Claude（Anthropic SDK，`@anthropic-ai/sdk`） | 国产大模型 **hy4-flash**（腾讯云 TokenHub，OpenAI 兼容协议） |
+| 协议适配 | Anthropic 专有结构化输出 | 改为 `chat/completions` + `response_format: json_object`，schema 注入 system prompt |
+| 模型稳定性 | — | ① 传 `reasoning_effort: no_think` 关闭深度思考，避免输出被思考耗尽；② 长结构化输出拆成两次请求（主体 + clone），解决偶发字段缺失 |
+| 环境变量加载 | 依赖 Next.js 加载 | `ai.ts` 内置轻量 `.env` 读取，CLI 脚本也能读到密钥 |
+| 界面语言 | 英文 | 中英双语，EN / 中文 切换（英文存 `Repo`，中文存 `RepoLocale`，非翻译而是各自生成） |
+| 文案 | 日志/提示写 Claude | 改为 hy4-flash / TOKENHUB_API_KEY |
+| 数据源 | 仅 GitHub trending | 新增 arXiv 论文线（`/papers`）与 Hacker News 讨论线（`/stories`），三条数据流水线共享同一套 AI 与双语机制 |
+| 周刊架构 | 写死「项目」单板块 | 各数据源先翻成统一素材 `DigestItem[]`（`lib/digest.ts`），由**唯一的通用函数**按板块标签写周刊；新增源只加一段翻译，周刊函数不动 |
+
+核心改造在 `lib/ai.ts`（换协议 + 稳定性）；新增论文线与资讯线复用同一 `chat()` 层与双语方案。三条采集线已抽成 `lib/collect.ts` 里的进程内函数（`collectRepos` / `collectPapers` / `collectStories`），总调度直接 await 调用，不启子进程。周刊写作收敛到 `writeNewsletterFromDigest(items, week)`——它只认识统一素材，不认识数据来源，这是「多源聚合」能低成本扩展的关键。
+
+## 它能做什么
+
+每个热门仓库会得到三个 AI 生成的板块：
+
+- **Why it matters** — 它代表什么趋势 / 解决什么问题（不是功能罗列）
+- **Learn from it** — 要理解或复刻它，需要学哪些概念，附难度评级与学习路径
+- **Clone this idea** — 一个周末能做完的缩小版项目，附技术栈与时间估计
+
+然后聚合成一期周刊，渲染成网页 + 邮件 HTML。
+
+**论文板块**（`/papers`）从 arXiv 抓取最新论文（默认 `cs.RO` 机器人 / 具身智能），每篇生成：
+
+- **Core idea** — 用大白话讲清核心方法，不是抄实验表格
+- **Before you read** — 读之前需要掌握的概念与建议顺序
+- **Try it yourself** — 一个能验证核心思路的小实验，附步骤与耗时
+
+数据由 `npm run papers` 独立生成，同样支持中英双语与「本周新上榜」标记。
+
+**资讯板块**（`/stories`）从 Hacker News front page 抓热门讨论（免密钥 Algolia API），每条生成：
+
+- **Key takeaways** — 这场讨论的关键看点，不是标题党复述
+- **Community debate** — 社区真正的分歧点，保持批判而非耸动
+- **Something to try** — 一个可以顺着讨论动手验证的小方向
+
+数据由 `npm run stories` 独立生成，同样支持中英双语与「本周新上榜」标记。
+
+## 技术栈
+
+| 部分 | 选型 |
+|---|---|
+| 前端 | Next.js 15（App Router）+ React 19 + Tailwind CSS |
+| AI | 腾讯云 TokenHub / hy4-flash（OpenAI 兼容），结构化 JSON 输出 |
+| 存储 | SQLite + Prisma |
+| 邮件 | Resend（默认空跑，不真发） |
+| 定时 | GitHub Actions cron + 可独立运行的 CLI 脚本 |
+
+## 本地运行
+
+需要 Node 18.18+（推荐 20+）。
+
+```bash
+npm install
+cp .env.example .env      # 填入 TOKENHUB_API_KEY（腾讯云 TokenHub 申请，新用户有免费额度）
+npm run db:push           # 建 SQLite 数据库
+npm run weekly            # 总调度：项目线 + 论文线 + 生成双板块周刊（推荐入口）
+npm run dev               # http://localhost:3000
+```
+
+- `TOKENHUB_API_KEY` 是唯一必填项。申请地址：<https://cloud.tencent.com/product/tokenhub>（需实名认证）。
+- 不配 `GITHUB_TOKEN` → 走匿名 GitHub API（60 次/小时，够约 10 个仓库）。
+- 不配 `RESEND_API_KEY` → 邮件为空跑，只打印收件人、不真发。
+
+## 流水线
+
+```
+github.com/trending  →  GitHub REST API  →  hy4-flash  →  SQLite  →  网页
+     (抓取)              (元数据/README)    (分析/周刊)      (+周刊)
+```
+
+GitHub 没有官方 Trending API，周榜从 `github.com/trending?since=weekly` 页面解析；每个仓库再通过 REST API 补全元数据与 README。若 GitHub 改版，改 `lib/github.ts` 里的解析规则——抓取失败会直接报错，而不是返回空列表。
+
+```bash
+npm run pipeline                     # 分析 10 个仓库、生成周刊、邮件空跑
+npm run pipeline:send                # 同上，但真发邮件（需 RESEND_API_KEY）
+npm run pipeline -- --limit 5        # 只分析 5 个
+npm run pipeline -- --force          # 强制重分析、重新生成周刊
+```
+
+本周已分析过的仓库默认跳过，因此中途失败后重跑只会补做剩下的部分。
+
+论文线是同构的第二条流水线，替换的只是「抓取」和「分析 schema」两节：
+
+```
+arXiv Atom API  →  解析 entry  →  hy4-flash  →  Paper / PaperLocale  →  /papers
+   (摘要自带)       (无需补全)      (论文 schema)      (双语)             (网页)
+```
+
+```bash
+npm run papers                         # 抓 10 篇 cs.RO 最新论文并分析
+npm run papers -- --limit 5            # 只分析 5 篇
+npm run papers -- --category cs.AI     # 换一个 arXiv 分类
+npm run papers -- --force              # 强制重分析
+npm run papers -- --no-zh              # 跳过中文版
+```
+
+资讯线是同构的第三条流水线，数据源换成 Hacker News Algolia API：
+
+```
+HN Algolia API  →  解析 hit  →  hy4-flash  →  Story / StoryLocale  →  /stories
+  (免密钥 JSON)     (url 兜底)    (资讯 schema)      (双语)              (网页)
+```
+
+```bash
+npm run stories                        # 抓 5 条 HN front_page 讨论并分析
+npm run stories -- --limit 10          # 更多讨论（最多 50）
+npm run stories -- --force             # 强制重分析
+npm run stories -- --no-zh             # 跳过中文版
+```
+
+三条流水线共用 `chat()` 调用层、`weekOf` 周次与双语方案；论文与资讯线都无需 GitHub token。
+
+**总调度（推荐入口）**：`run-weekly.ts` 是周刊的唯一所有者。它在**同一进程内**直接调用 `lib/collect.ts` 的采集函数（不启子进程、凭证只预检一次），读回本周 Repo + Paper + Story，`lib/digest.ts` 把三类行**翻译成同一种 `DigestItem`**（统一素材），再交给唯一的 `writeNewsletterFromDigest` 按板块标签写出周刊。周刊函数不认识 repo / paper / story——**实证：加入 Hacker News 第三源时，只新增了一个 `storyToDigest` 转换 + 总调度接线，周刊函数与页面一个字未改，周刊就自动多出 `## From Hacker News` 板块**。采集函数只负责入库、不写周刊，职责天然分离。`--rebuild-issue` 只重建周刊、跳过采集，网络不通也能用。单独跑 `npm run pipeline` 仍生成项目单板块周刊，作为旧入口保留。
+
+```bash
+npm run weekly                          # 三条线都采集 + 生成三板块周刊
+npm run weekly -- --limit 10 --papers 5 --stories 5  # 分别控制三条线数量
+npm run weekly -- --category cs.AI      # 换论文分类
+npm run weekly -- --force               # 重新分析 + 重建周刊
+npm run weekly -- --rebuild-issue       # 只重建周刊，不重新采集（省 token）
+npm run weekly:send                     # 生成后真发邮件（需 RESEND_API_KEY）
+```
+
+## 定时自动运行（可选，需部署到 GitHub）
+
+`.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发。部署到自己的仓库后，把 `TOKENHUB_API_KEY`（以及要发邮件时的 `RESEND_API_KEY`）加为仓库 Secret，`NEWSLETTER_FROM` / `SITE_URL` 加为变量。注意：本地直接运行不需要任何 Secret。
+
+工作流把 SQLite 文件作为 artifact 上传，而非提交进仓库。若要跨次保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
+
+## 目录结构
+
+```
+app/                    网页、周刊页、论文页、资讯页、订阅接口
+components/             RepoCard、PaperCard、StoryCard、SubscribeForm、LocaleToggle
+lib/
+  ai.ts                 hy4-flash 分析 + 通用周刊函数 + 论文/资讯分析（本次改造核心）
+  digest.ts             翻译层：各数据源的行 → 统一素材 DigestItem（新增）
+  collect.ts            共享采集函数：collectRepos / collectPapers / collectStories
+  github.ts             trending 解析 + REST 补全
+  arxiv.ts              arXiv Atom 抓取解析（新增）
+  hackernews.ts         HN Algolia API 抓取解析（新增）
+  markdown.ts           极简 Markdown → HTML
+  email.ts              Resend 发送 + 邮件模板
+  validate.ts           共享校验规则：hasText / safeNumber / safeUrl / clampList / clampText
+  db.ts, week.ts        Prisma 客户端、周次工具
+  locale.ts             语言切换（cookie）
+prisma/schema.prisma    Repo / Paper / Story 三套（各含 Locale）/ Issue / Subscriber
+scripts/run-weekly.ts   总调度：进程内调三条采集函数 + 生成三板块周刊（新增，推荐入口）
+scripts/run-pipeline.ts 项目 CLI 薄封装（采集 + 项目单板块周刊，旧入口保留）
+scripts/run-papers.ts   论文 CLI 薄封装（新增）
+scripts/run-stories.ts  资讯 CLI 薄封装（新增）
+scripts/verify-validation.ts  只读校验验证器：不写库、不调 AI，验证两层校验与边界行为
+```
+
+## 数据校验（两层守门）
+
+模型偶发会吐出畸形内容（曾有一条 HN 讨论被拆成 525 条 takeaways）。校验没有层层都加，而是只设两道关，规则统一放在 `lib/validate.ts`，抓取层与翻译层 import 同一份——改一处即全链路生效：
+
+- **第一层 抓取层（入口，防"垃圾进"）**：标题为空的条目丢弃；`points/comments/stars` 等非数值归零；URL 非法退回可用链接。因为数据入库后会被很多消费者直接读取（如 `/stories` 页直读数据库，绕过翻译层），入口守门才能保护所有下游。
+- **第三层 翻译层（出口，防"垃圾出"）**：所有源汇入 `DigestItem` 时统一收口——数组字段（takeaways / concepts 等）截到 8 条、单条文本截到 2000 字。这一刀保护的是"写周刊"这条路。
+- **第二层 分析层刻意不加硬校验**：模型输出本就不规整、容易误伤，且下游两层已能兜住，重复设卡只增成本。
+
+阈值（`MAX_LIST_ITEMS` / `MAX_TEXT_CHARS`）是单一来源：页面 `StoryCard` 的展示截断和周刊出口用的是同一个数字，不会出现"页面截 8 条、周刊截 10 条"的漂移。跑 `npx tsx scripts/verify-validation.ts` 可只读验证边界行为与真实数据的收敛效果，不写库、不调 AI。
+
+## 已知限制与后续方向
+
+- 单次流水线默认分析 10 个仓库； anonymity GitHub API 有 60 次/小时限制，配 `GITHUB_TOKEN` 可提到 5000 次。
+- upsert 不会删除已不在本周榜单的旧仓库记录（周榜按周分抽屉，保留历史是刻意设计）；增量重跑时新数据从本周最大 rank 续排，不会和旧记录撞号。如需纯净数据可手动清理。
+- 三条数据线均已实现：GitHub trending、arXiv 论文（默认 `cs.RO`）、Hacker News 讨论。HuggingFace 模型、个性化与趋势分析暂未实现。由于周刊已改为统一素材接口，新增数据源只需在 `lib/digest.ts` 加一段翻译，无需改动周刊函数或页面。
+- HN 的 `front_page` 是实时榜单，每周同一讨论可能重复出现；`isNew` 标记以「历史任意周都没出现过」为准，回头客不会被误标为新。个别讨论的 AI 分析偶发异常（如 takeaways 拆成过多条目），由共享校验层统一截断（见上节），页面与周刊阈值一致，不影响其余内容。
