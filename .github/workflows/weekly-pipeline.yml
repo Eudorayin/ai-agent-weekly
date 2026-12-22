@@ -36,6 +36,9 @@ jobs:
           npx prisma db push --skip-generate
           npx prisma generate
 
+      - name: Run tests
+        run: npm test
+
       - name: Run pipeline
         env:
           DATABASE_URL: file:./data/prod.db
