@@ -17,6 +17,7 @@ import {
   detectAnomalies,
   emptyMetrics,
   formatSummary,
+  hasBlockingAnomaly,
   hasData,
   shouldAlert,
   toJsonLine,
@@ -118,6 +119,36 @@ describe('指标与异常判定', () => {
       msgtype: 'text',
       text: { content: alert.text },
     });
+  });
+
+  it('空标题/空正文/过短 markdown 判定为阻断发布', () => {
+    for (const defect of [
+      'empty title',
+      'empty markdown',
+      'markdown suspiciously short (42 chars)',
+    ]) {
+      const metrics = { ...healthy, anomalies: [`${ANOMALY.AI_OUTPUT_ANOMALY}: ${defect}`] };
+      assert.equal(hasBlockingAnomaly(metrics), true, defect);
+    }
+  });
+
+  it('过长类异常有下游截断兜底，不阻断发布', () => {
+    const metrics = {
+      ...healthy,
+      anomalies: [
+        `${ANOMALY.AI_OUTPUT_ANOMALY}: title too long (300)`,
+        `${ANOMALY.AI_OUTPUT_ANOMALY}: markdown suspiciously long (60000 chars)`,
+      ],
+    };
+    assert.equal(hasBlockingAnomaly(metrics), false);
+  });
+
+  it('非 AI 异常与健康指标不触发发布阻断', () => {
+    assert.equal(hasBlockingAnomaly(healthy), false);
+    assert.equal(
+      hasBlockingAnomaly({ ...healthy, anomalies: [`${ANOMALY.NO_DATA}: none`] }),
+      false,
+    );
   });
 
   it('emptyMetrics 在缺少指标文件时给出 WORKFLOW_FAILURE', () => {

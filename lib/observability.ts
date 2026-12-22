@@ -97,6 +97,27 @@ export function shouldAlert(metrics: PipelineMetrics): boolean {
   return metrics.status === 'failure' || metrics.anomalies.length > 0;
 }
 
+/**
+ * Severe AI output defects that must block publishing (issue #7 B4).
+ * "宁可不发，也不发坏版本": an empty or near-empty draft must not replace the
+ * last good site. Cosmetic issues (too long) are truncated downstream and do
+ * not block; only empty/short content is treated as blocking.
+ */
+const BLOCKING_AI_DEFECTS = [
+  'empty title',
+  'empty markdown',
+  'markdown suspiciously short',
+] as const;
+
+export function hasBlockingAnomaly(metrics: PipelineMetrics): boolean {
+  const prefix = `${ANOMALY.AI_OUTPUT_ANOMALY}:`;
+  return metrics.anomalies.some(
+    (anomaly) =>
+      anomaly.startsWith(prefix) &&
+      BLOCKING_AI_DEFECTS.some((defect) => anomaly.includes(defect)),
+  );
+}
+
 export function formatSummary(metrics: PipelineMetrics): string {
   const lines = [
     `AI Agent Weekly pipeline — ${metrics.status.toUpperCase()} (${metrics.week})`,

@@ -85,8 +85,16 @@ jobs:
         run: |
           COUNT=$(npx tsx -e 'import { prisma } from "./lib/db"; (async () => { const n = await prisma.repo.count() + await prisma.paper.count() + await prisma.story.count(); console.log(n); await prisma.$disconnect(); })();')
           echo "Collected rows: $COUNT"
+          # B4: a severe AI output defect (empty title/markdown, absurdly short
+          # markdown) must not replace the last good edition online. The metrics
+          # file is written in run-weekly.ts's finally block on every run.
+          BLOCK=$(npx tsx -e 'import { readFileSync } from "node:fs"; import { hasBlockingAnomaly, type PipelineMetrics } from "./lib/observability"; try { const m = JSON.parse(readFileSync("pipeline-metrics.json", "utf8")) as PipelineMetrics; console.log(hasBlockingAnomaly(m) ? "true" : "false"); } catch { console.log("false"); }')
+          echo "Blocking AI anomaly: $BLOCK"
           if [ "$COUNT" -eq 0 ]; then
             echo "::warning::No data collected; skipping publish to keep the last good site online."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$BLOCK" = "true" ]; then
+            echo "::error::Severe AI output anomaly; skipping publish to keep the last good site online."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
