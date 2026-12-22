@@ -83,6 +83,11 @@ export async function collectRepos(
   console.log('\n     Saving analyses...');
   // Append after the highest rank already stored this week so an incremental
   // re-run does not collide with ranks written earlier — stable order, no deletes.
+  // No cross-source race here: the three collectors in run-weekly.ts's
+  // Promise.all write to separate tables (Repo/Paper/Story), each with its own
+  // rank space, and Prisma serializes SQLite access on a single connection.
+  // A shared "re-rank everything afterwards" pass would be unnecessary and
+  // could reorder rows that incremental runs had already pinned.
   const lastRank = await prisma.repo.findFirst({
     where: { weekOf: week },
     orderBy: { rank: 'desc' },
@@ -189,6 +194,8 @@ export async function collectPapers(
   }
 
   console.log('\n     Saving analyses...');
+  // Rank is per-table and per-week (see collectRepos): parallel paper/story
+  // collection cannot collide with repo ranks.
   const lastRank = await prisma.paper.findFirst({
     where: { weekOf: week },
     orderBy: { rank: 'desc' },
@@ -291,6 +298,8 @@ export async function collectStories(
   }
 
   console.log('\n     Saving analyses...');
+  // Rank is per-table and per-week (see collectRepos): parallel story/repo
+  // collection cannot collide with other sources' ranks.
   const lastRank = await prisma.story.findFirst({
     where: { weekOf: week },
     orderBy: { rank: 'desc' },
