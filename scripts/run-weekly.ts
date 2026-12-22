@@ -20,7 +20,7 @@ import { assertCredentials, writeNewsletterFromDigest } from '../lib/ai';
 import { collectPapers, collectRepos, collectStories } from '../lib/collect';
 import { prisma } from '../lib/db';
 import { toDigestItems } from '../lib/digest';
-import { buildEmailHtml, sendIssue } from '../lib/email';
+import { buildEmailHtml, collectRecipients, sendIssue } from '../lib/email';
 import { renderMarkdown } from '../lib/markdown';
 import {
   ANOMALY,
@@ -108,8 +108,10 @@ function currentMetrics(): PipelineMetrics {
 
 /** One flaky source must not stop the other two, but it must be reported. */
 async function collectStage(name: string, run: () => Promise<unknown>): Promise<void> {
+  console.log(`     [${name}] starting...`);
   try {
     await run();
+    console.log(`     [${name}] done.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     sourceFailures.push(`${name}: ${message}`);
@@ -150,26 +152,26 @@ async function main() {
   // NOT hit the network to collect. Otherwise a flaky GitHub trending page
   // would break a pure text regeneration that needs no new data at all.
   if (!opts.rebuildIssue) {
-    // ---- Stage 1: repos (collection only — this dispatcher owns the newsletter)
-    console.log(`[1/4] Collecting repositories (limit ${opts.limit})...`);
-    await collectStage('repos', () =>
-      collectRepos({ limit: opts.limit, force: opts.force, zh: opts.zh }, week),
+    // ---- Stages 1-3: collect all three sources in parallel. Each collector
+    // writes to its own tables and catches its own errors via collectStage, so
+    // a flaky source neither stops the others nor escapes Promise.all.
+    console.log(
+      `[1-3/4] Collecting in parallel: repos (${opts.limit}), papers (${opts.papers} from ${opts.category}), stories (${opts.stories})...\n`,
     );
-
-    // ---- Stage 2: papers
-    console.log(`\n[2/4] Collecting papers (${opts.papers} from ${opts.category})...`);
-    await collectStage('papers', () =>
-      collectPapers(
-        { limit: opts.papers, category: opts.category, force: opts.force, zh: opts.zh },
-        week,
+    await Promise.all([
+      collectStage('repos', () =>
+        collectRepos({ limit: opts.limit, force: opts.force, zh: opts.zh }, week),
       ),
-    );
-
-    // ---- Stage 3: Hacker News discussions
-    console.log(`\n[3/4] Collecting Hacker News stories (${opts.stories})...`);
-    await collectStage('stories', () =>
-      collectStories({ limit: opts.stories, force: opts.force, zh: opts.zh }, week),
-    );
+      collectStage('papers', () =>
+        collectPapers(
+          { limit: opts.papers, category: opts.category, force: opts.force, zh: opts.zh },
+          week,
+        ),
+      ),
+      collectStage('stories', () =>
+        collectStories({ limit: opts.stories, force: opts.force, zh: opts.zh }, week),
+      ),
+    ]);
   } else {
     console.log('[1-3/4] --rebuild-issue: skipping collection, using stored rows only.');
   }
@@ -260,9 +262,13 @@ async function deliver(
     where: { unsubscribedAt: null },
     select: { email: true },
   });
+  const recipients = collectRecipients(
+    subscribers.map((s) => s.email),
+    process.env.SUBSCRIBERS,
+  );
   const result = await sendIssue(
     { title: issue.title, subtitle: issue.subtitle, html },
-    subscribers.map((s) => s.email),
+    recipients,
   );
   if (result.sent > 0) {
     await prisma.issue.update({

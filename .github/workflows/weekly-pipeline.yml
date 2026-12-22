@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       publish: ${{ steps.data_check.outputs.publish }}
     steps:
@@ -43,11 +44,33 @@ jobs:
 
       - run: npm ci
 
+      # Restore the last successful run's SQLite so history and subscribers
+      # accumulate across runs without a hosted database. DATABASE_URL is
+      # relative to prisma/schema.prisma, so the file lands in prisma/data/.
+      - name: Restore previous database
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          ARTIFACT_ID=$(gh api "repos/$REPO/actions/artifacts?name=learn-from-github-db&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[0].id // empty')
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "No previous database artifact found — starting from an empty database."
+            exit 0
+          fi
+          echo "Restoring database from artifact $ARTIFACT_ID"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip" \
+            -o /tmp/previous-db.zip
+          mkdir -p prisma/data
+          unzip -o -q /tmp/previous-db.zip -d prisma/data
+          ls -la prisma/data
+
       - name: Prepare database
         env:
           DATABASE_URL: file:./data/prod.db
         run: |
-          mkdir -p data
           npx prisma db push --skip-generate
           npx prisma generate
 
@@ -63,6 +86,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           NEWSLETTER_FROM: ${{ vars.NEWSLETTER_FROM }}
+          SUBSCRIBERS: ${{ vars.SUBSCRIBERS }}
           SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
           PIPELINE_METRICS_FILE: pipeline-metrics.json
         run: |

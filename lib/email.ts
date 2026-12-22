@@ -44,6 +44,29 @@ export function buildEmailHtml(issue: {
 }
 
 /**
+ * Merge subscribers stored in SQLite with the persistent `SUBSCRIBERS` variable
+ * (comma-separated emails). The published site is static and its subscribe form
+ * uses `mailto:`, so the variable is how an operator-maintained list survives
+ * ephemeral runner databases and actually receives scheduled issues.
+ */
+export function collectRecipients(
+  dbEmails: string[],
+  subscribersVar?: string,
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const add = (raw: string | undefined): void => {
+    const email = raw?.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || seen.has(email)) return;
+    seen.add(email);
+    result.push(email);
+  };
+  for (const email of dbEmails) add(email);
+  for (const email of (subscribersVar ?? '').split(',')) add(email);
+  return result;
+}
+
+/**
  * Sends the issue to every active subscriber. Without RESEND_API_KEY this is a
  * dry run that logs recipients instead of sending, so the pipeline stays
  * runnable end to end before email is configured.
