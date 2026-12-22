@@ -86,3 +86,87 @@ export function makeStory(overrides: Partial<Story> = {}): Story {
     ...overrides,
   } as unknown as Story;
 }
+
+/**
+ * 三源采集的离线原始响应样本 —— 不联网即可真跑 lib/github.ts、
+ * lib/arxiv.ts、lib/hackernews.ts 的解析逻辑。结构按各站点实际返回的
+ * 最小必要子集构造；站点改版时这些样本就是回归对照。
+ */
+export const TRENDING_HTML = `<!doctype html><html><body>
+<article class="Box-row">
+  <h2 class="h3 lh-condensed"><a href="/octocat/agent-kit" data-hydro-click="{}">octocat / agent-kit</a></h2>
+  <p class="col-9 color-fg-muted my-1 pr-4">A tiny &amp; fast &lt;agent&gt; toolkit &quot;for&quot; daily work</p>
+  <span class="d-inline-block float-sm-right">1,234 stars this week</span>
+</article>
+<article class="Box-row">
+  <h2 class="h3 lh-condensed"><a href="/acme/flow-engine/">acme / flow-engine</a></h2>
+  <p class="col-9 color-fg-muted my-1 pr-4">Durable workflows</p>
+  <span class="d-inline-block float-sm-right">98 stars today</span>
+</article>
+<article class="Box-row">
+  <h2 class="h3 lh-condensed"><a href="/octocat/agent-kit">duplicate entry</a></h2>
+  <span>12 stars this week</span>
+</article>
+</body></html>`;
+
+export const ARXIV_ATOM = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/2612.00001v1</id>
+    <published>2026-12-20T10:00:00Z</published>
+    <title>Agentic &amp; Reliable Workflows</title>
+    <summary>We study &lt;tool use&gt; in long-running agents.</summary>
+    <author><name>Ada Lovelace</name></author>
+    <author><name>Alan Turing</name></author>
+    <link href="http://arxiv.org/pdf/2612.00001v1" rel="alternate" type="application/pdf"/>
+    <arxiv:primary_category term="cs.RO"/>
+    <category term="cs.AI"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.00002v2</id>
+    <published>2026-12-21T08:00:00Z</published>
+    <title>   </title>
+    <summary>Blank title must be dropped by the entry gate.</summary>
+  </entry>
+</feed>`;
+
+export const HN_ALGOLIA_JSON = JSON.stringify({
+  hits: [
+    {
+      objectID: '41234567',
+      title: 'Show HN: A tiny local agent runtime',
+      url: 'https://example.com/tiny-agent',
+      author: 'someone',
+      points: 321,
+      num_comments: 88,
+      created_at: '2026-12-20T12:00:00Z',
+      story_text: '<p>Local first &amp; fast</p>',
+    },
+    {
+      objectID: '41234568',
+      title: 'Ask HN: How do you monitor scheduled jobs?',
+      url: null,
+      author: 'opsdev',
+      points: 45,
+      num_comments: null,
+      created_at: '2026-12-20T13:00:00Z',
+      story_text: null,
+    },
+    {
+      objectID: '41234569',
+      title: 'Blocked scheme should fall back',
+      url: 'javascript:alert(1)',
+      author: null,
+      points: null,
+      created_at: '2026-12-20T14:00:00Z',
+    },
+    { objectID: '41234570', title: '   ' },
+  ],
+});
+
+export const EMAIL_ISSUE = {
+  title: 'AI Agent Weekly — 2026-W51',
+  subtitle: 'Three sources, one reliable digest',
+  weekOf: '2026-12-21',
+  markdown: '## Highlights\n\n- **Fast** local agent\n\n[Link](https://example.com)',
+};
