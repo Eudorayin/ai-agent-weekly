@@ -1,6 +1,6 @@
 # AI Agent Weekly（基于 learn-from-github 二次开发）
 
-> **🔴 在线预览：[Live Demo（中英双语站点）](https://ai-agent-weekly-87940.app.workbuddy.host/?sharecode=KYADND5YRV)** ｜ 中文版：[/zh/](https://ai-agent-weekly-87940.app.workbuddy.host/zh/?sharecode=KYADND5YRV)
+> **🔴 在线预览：[Live Demo（中英双语站点，随定时任务自动更新）](https://eudorayin.github.io/ai-agent-weekly/)** ｜ 中文版：[/zh/](https://eudorayin.github.io/ai-agent-weekly/zh/) ｜ 历史静态预览：[WorkBuddy Demo](https://ai-agent-weekly-87940.app.workbuddy.host/?sharecode=KYADND5YRV)（不随定时任务更新）
 
 > 把 GitHub 本周热门项目、arXiv 前沿论文与 Hacker News 热门讨论三处数据源，用 AI 加工成「学习材料」，生成中英双语周刊并展示在网页上。
 
@@ -55,7 +55,7 @@
 | AI | 腾讯云 TokenHub / hy4-flash（OpenAI 兼容），结构化 JSON 输出 |
 | 存储 | SQLite + Prisma |
 | 邮件 | Resend（默认空跑，不真发） |
-| 定时 | GitHub Actions cron + 可独立运行的 CLI 脚本 |
+| 定时 | GitHub Actions cron → 三源采集 → 静态导出 → GitHub Pages 自动发布（另可独立运行 CLI 脚本） |
 
 ## 本地运行
 
@@ -153,14 +153,21 @@ npm run typecheck  # TypeScript 类型检查
 
 CI 分两处，均由 GitHub Actions 自动执行：
 
-- `.github/workflows/ci.yml`：每次 `push` 与 `pull_request` 跑 `npm ci` + `npm test`；
+- `.github/workflows/ci.yml`：每次 `push` 与 `pull_request` 跑 `npm ci` + `npm test`，再用最小样本数据验证一次带 Pages `basePath` 的静态导出；
 - `.github/workflows/weekly-pipeline.yml`：每周定时与手动触发时，在采集前先跑 `npm test`，测试不过则整条流水线停止，不带病采集。
 
-## 定时自动运行（可选，需部署到 GitHub）
+## 定时自动运行与发布闭环（采集 → 发布）
 
-`.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发（测试通过后才会执行采集）。部署到自己的仓库后，把 `TOKENHUB_API_KEY`（以及要发邮件时的 `RESEND_API_KEY`）加为仓库 Secret，`NEWSLETTER_FROM` / `SITE_URL` 加为变量。注意：本地直接运行不需要任何 Secret。
+`.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发（`workflow_dispatch` 支持配置 `limit` 与是否发信）。完整链路：
 
-工作流把 SQLite 文件作为 artifact 上传，而非提交进仓库。若要跨次保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
+```
+npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静态导出 → GitHub Pages 发布
+```
+
+- **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时通过 `NEXT_PUBLIC_BASE_PATH=/ai-agent-weekly` 注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。
+- **Secret / 变量**：要把 `TOKENHUB_API_KEY` 加为仓库 Secret；要发邮件再加 `RESEND_API_KEY`（Secret）与 `NEWSLETTER_FROM`（变量）；`SITE_URL` 为可选变量。本地直接运行不需要任何 Secret。
+- **失败保留上一版**：测试失败、采集/构建失败、或采集后三类数据合计为 0 条时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。SQLite 同时作为 artifact 上传供排查，而非提交进仓库。
+- **跨次保留历史**：当前 SQLite 由 runner 临时生成。若要保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
 
 ## 目录结构
 
@@ -191,8 +198,8 @@ tests/                  node:test 自动化测试套件（npm test，零新增�
   ai-output.test.ts     AI 畸形输出兜底
   views.test.ts         NEW 标记透传与语言回退
 .github/workflows/
-  ci.yml                push / PR 自动回归测试
-  weekly-pipeline.yml   每周采集 + 发布（采集前先跑 npm test）
+  ci.yml                push / PR 回归测试 + 静态导出检查
+  weekly-pipeline.yml   每周采集 → 静态重建 → GitHub Pages 发布（含测试门禁与空数据保护）
 ```
 
 ## 数据校验（两层守门）

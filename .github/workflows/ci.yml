@@ -19,3 +19,19 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      # Next.js 15 treats an empty generateStaticParams() result as "missing"
+      # under output: export, so seed one minimal Issue for the smoke build.
+      - name: Prepare database for static export
+        env:
+          DATABASE_URL: file:./data/prod.db
+        run: |
+          mkdir -p data
+          npx prisma db push --skip-generate
+          npx tsx -e 'import { prisma } from "./lib/db"; (async () => { await prisma.issue.upsert({ where: { weekOf: "2026-01-01" }, create: { slug: "2026-01-01", weekOf: "2026-01-01", title: "CI smoke test", subtitle: "Static export check", markdown: "# Static export check", html: "<h1>Static export check</h1>" }, update: {} }); await prisma.$disconnect(); })();'
+
+      - name: Verify static export (with Pages basePath)
+        env:
+          DATABASE_URL: file:./data/prod.db
+          NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
+        run: npm run build
