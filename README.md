@@ -133,9 +133,32 @@ npm run weekly -- --rebuild-issue       # 只重建周刊，不重新采集（�
 npm run weekly:send                     # 生成后真发邮件（需 RESEND_API_KEY）
 ```
 
+## 测试与 CI
+
+```bash
+npm test           # 一条命令跑完全部自动化测试，无需额外配置
+npm run typecheck  # TypeScript 类型检查
+```
+
+使用 Node 内置 `node:test` + 仓库已有的 `tsx` 直接跑 TypeScript 测试，**零新增依赖**；`npm test` 会自动前置 `prisma generate`，因此干净 clone 后 `npm ci` 完直接运行即可，不需要手工生成 Prisma Client，也不需要 `TOKENHUB_API_KEY`、数据库或网络（测试全部使用内存样本，不写库、不调 AI）。
+
+测试覆盖（见 `tests/`）：
+
+| 文件 | 守护对象 |
+|---|---|
+| `validate.test.ts` | `lib/validate.ts` 边界：空标题、非数值 points、非法 URL、`takeaways` 截到 8 条 / 单条文本 2000 字、阈值常量 |
+| `digest.test.ts` | `lib/digest.ts` 三类数据源的字段映射、`toDigestItems()` 汇总与出口截断 |
+| `ai-output.test.ts` | AI 畸形输出兜底：字段缺失、`takeaways` 爆炸成 525 条、超长文本、非数组 JSON |
+| `views.test.ts` | NEW 标记透传（`isNew`）与语言版本缺失时回退英文 |
+
+CI 分两处，均由 GitHub Actions 自动执行：
+
+- `.github/workflows/ci.yml`：每次 `push` 与 `pull_request` 跑 `npm ci` + `npm test`；
+- `.github/workflows/weekly-pipeline.yml`：每周定时与手动触发时，在采集前先跑 `npm test`，测试不过则整条流水线停止，不带病采集。
+
 ## 定时自动运行（可选，需部署到 GitHub）
 
-`.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发。部署到自己的仓库后，把 `TOKENHUB_API_KEY`（以及要发邮件时的 `RESEND_API_KEY`）加为仓库 Secret，`NEWSLETTER_FROM` / `SITE_URL` 加为变量。注意：本地直接运行不需要任何 Secret。
+`.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发（测试通过后才会执行采集）。部署到自己的仓库后，把 `TOKENHUB_API_KEY`（以及要发邮件时的 `RESEND_API_KEY`）加为仓库 Secret，`NEWSLETTER_FROM` / `SITE_URL` 加为变量。注意：本地直接运行不需要任何 Secret。
 
 工作流把 SQLite 文件作为 artifact 上传，而非提交进仓库。若要跨次保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
 
@@ -162,6 +185,14 @@ scripts/run-pipeline.ts 项目 CLI 薄封装（采集 + 项目单板块周刊，
 scripts/run-papers.ts   论文 CLI 薄封装（新增）
 scripts/run-stories.ts  资讯 CLI 薄封装（新增）
 scripts/verify-validation.ts  只读校验验证器：不写库、不调 AI，验证两层校验与边界行为
+tests/                  node:test 自动化测试套件（npm test，零新增依赖）
+  validate.test.ts      共享校验阈值与边界行为
+  digest.test.ts        三类数据源 → DigestItem 转换与出口截断
+  ai-output.test.ts     AI 畸形输出兜底
+  views.test.ts         NEW 标记透传与语言回退
+.github/workflows/
+  ci.yml                push / PR 自动回归测试
+  weekly-pipeline.yml   每周采集 + 发布（采集前先跑 npm test）
 ```
 
 ## 数据校验（两层守门）
@@ -172,7 +203,7 @@ scripts/verify-validation.ts  只读校验验证器：不写库、不调 AI，�
 - **第三层 翻译层（出口，防"垃圾出"）**：所有源汇入 `DigestItem` 时统一收口——数组字段（takeaways / concepts 等）截到 8 条、单条文本截到 2000 字。这一刀保护的是"写周刊"这条路。
 - **第二层 分析层刻意不加硬校验**：模型输出本就不规整、容易误伤，且下游两层已能兜住，重复设卡只增成本。
 
-阈值（`MAX_LIST_ITEMS` / `MAX_TEXT_CHARS`）是单一来源：页面 `StoryCard` 的展示截断和周刊出口用的是同一个数字，不会出现"页面截 8 条、周刊截 10 条"的漂移。跑 `npx tsx scripts/verify-validation.ts` 可只读验证边界行为与真实数据的收敛效果，不写库、不调 AI。
+阈值（`MAX_LIST_ITEMS` / `MAX_TEXT_CHARS`）是单一来源：页面 `StoryCard` 的展示截断和周刊出口用的是同一个数字，不会出现"页面截 8 条、周刊截 10 条"的漂移。跑 `npx tsx scripts/verify-validation.ts` 可只读验证边界行为与真实数据的收敛效果，不写库、不调 AI；可回归的自动化测试套件见「测试与 CI」的 `npm test`。
 
 ## 已知限制与后续方向
 
