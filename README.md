@@ -1,5 +1,7 @@
 # AI Agent Weekly（基于 learn-from-github 二次开发）
 
+> **🔴 在线预览：[Live Demo（中英双语站点）](https://ai-agent-weekly-87940.app.workbuddy.host/?sharecode=KYADND5YRV)** ｜ 中文版：[/zh/](https://ai-agent-weekly-87940.app.workbuddy.host/zh/?sharecode=KYADND5YRV)
+
 > 把 GitHub 本周热门项目、arXiv 前沿论文与 Hacker News 热门讨论三处数据源，用 AI 加工成「学习材料」，生成中英双语周刊并展示在网页上。
 
 本项目基于开源项目 [viviannnl/learn-from-github](https://github.com/viviannnl/learn-from-github) 二次开发，在其「trending 仓库 → AI 分析 → 周刊 → 网页」骨架上做了本土化与工程稳定性改造。原始项目版权归原作者所有。
