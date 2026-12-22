@@ -67,7 +67,13 @@ jobs:
           PIPELINE_METRICS_FILE: pipeline-metrics.json
         run: |
           ARGS="--limit ${{ inputs.limit || '10' }}"
-          if [ "${{ inputs.send || 'true' }}" = "true" ]; then ARGS="$ARGS --send"; fi
+          # Scheduled runs always email subscribers; manual runs only when opted in.
+          # Note: inputs.send is boolean false on manual dispatch, so the old
+          # `inputs.send || 'true'` always evaluated to 'true' and forced --send.
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.send }}" = "true" ]; then
+            ARGS="$ARGS --send"
+          fi
+          echo "Dispatcher args: $ARGS"
           npx tsx scripts/run-weekly.ts $ARGS
 
       # Never publish an empty site over a good one: GitHub may flake or the
