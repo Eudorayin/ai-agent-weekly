@@ -191,3 +191,18 @@ jobs:
           PIPELINE_METRICS_FILE: pipeline-metrics.json
           PIPELINE_JOB_RESULTS: ${{ needs.run.result }},${{ needs.deploy.result }}
         run: npx tsx scripts/report-alert.ts
+
+      - name: Heartbeat ping (dead man's switch)
+        env:
+          HEARTBEAT_PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
+          PIPELINE_JOB_RESULTS: ${{ needs.run.result }},${{ needs.deploy.result }}
+        run: |
+          if [ -z "$HEARTBEAT_PING_URL" ]; then
+            echo "::warning::HEARTBEAT_PING_URL not set; external heartbeat disabled"
+            exit 0
+          fi
+          if echo "$PIPELINE_JOB_RESULTS" | grep -Eq 'failure|cancelled'; then
+            curl -fsS -m 10 "${HEARTBEAT_PING_URL}/fail" || echo "::warning::heartbeat fail ping failed"
+          else
+            curl -fsS -m 10 "$HEARTBEAT_PING_URL" || echo "::warning::heartbeat ping failed"
+          fi

@@ -192,10 +192,15 @@ npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静
 
 上面的告警只有在 workflow 真的跑起来时才会发出。GitHub 会停用长期无活动仓库的定时任务，一旦 cron 被暂停，站点和告警会一起安静下来——**不能再写一个 GitHub cron 去盯它，因为会一起被停**。因此检测必须来自「不归 GitHub 管」的外部时钟：
 
-- **自动拨测（推荐）**：在任意外部定时环境（自有服务器 crontab、云函数、免费 cron 服务）每天跑一次下面这段脚本。它读的是 GitHub 公开 REST API，不触发任何 Actions；超过阈值时由**外部机器自己的通道**发通知（邮件 / webhook / 手机推送）。
+- **已启用：反向心跳（Healthchecks.io）**——GitHub 每次跑完只负责发一个「我还活着」的 ping，**计时与报警全在外部服务**，不依赖 GitHub 的调度器。配置方法：
+  1. 在 https://healthchecks.io 建一个 check：Schedule 选 Simple，Period **8 days**、Grace Time **2 days**（合计 10 天，对齐 `HEARTBEAT_MAX_AGE_DAYS = 10`），在 Integrations 里配好 Email / webhook。
+  2. 把该 check 的 Ping URL 存为仓库 Secret `HEARTBEAT_PING_URL`（Settings → Secrets and variables → Actions）。它等同于密码，不能写进公开 workflow，否则别人也能替你「报平安」。
+  3. `weekly-pipeline.yml` 的 `notify` job 末尾会在正常/跳过时 `curl` 该 URL 报平安，在 `run`/`deploy` 失败或取消时请求 `${HEARTBEAT_PING_URL}/fail` 立即报警。B4 拦截导致 `deploy: skipped` 时流水线确实跑过，仍照常报平安；只有整个 cron 没跑才会超时告警。
+  4. Secret 未配置或 ping 请求失败时输出 `::warning::` 而不让 job 变红；此时外部时钟收不到 ping 仍会超时报警，不会形成新的静默盲区。
+- **备选：外部定时环境主动拨测**：在自有服务器 crontab / 云函数每天跑下面这段脚本，读 GitHub 公开 REST API，超阈值时由**外部机器自己的通道**发通知。
 - **人工兜底**：每周二看一眼线上首页的最新一期日期；或在本地执行同样的发布时间检查。
 
-判定逻辑与 `HEARTBEAT_MAX_AGE_DAYS = 10`（`lib/observability.ts` 的 `heartbeatStatus()`）一致：每周一 13:00 UTC 跑一次，7 天周期 + 容忍漏跑一周 + 3 天缓冲 = 10 天；单次偶发延迟不会误报，真正停摆则在错过一周后几天内被发现。
+判定阈值与 `HEARTBEAT_MAX_AGE_DAYS = 10`（`lib/observability.ts` 的 `heartbeatStatus()`）一致：每周一 13:00 UTC 跑一次，7 天周期 + 容忍漏跑一周 + 3 天缓冲 = 10 天；单次偶发延迟不会误报，真正停摆则在错过一周后几天内被发现。
 
 ```bash
 #!/usr/bin/env bash
