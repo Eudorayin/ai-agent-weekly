@@ -23,7 +23,7 @@
     "@anthropic-ai/sdk": "^0.115.0",
     "@prisma/client": "^6.2.1",
     "next": "^15.1.6",
-    "react": "^19.0.0",
+    "react": "^19.3.1",
     "react-dom": "^19.0.0",
     "resend": "^4.1.2"
   },
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
-    "@types/react": "^19.0.7",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.0.3",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.18.0",
