@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "prisma generate && tsx --test tests/validate.test.ts tests/digest.test.ts tests/ai-output.test.ts tests/views.test.ts tests/observability.test.ts tests/email.test.ts tests/offline-fixtures.test.ts",
+    "test": "prisma generate && tsx --test tests/validate.test.ts tests/digest.test.ts tests/ai-output.test.ts tests/views.test.ts tests/observability.test.ts tests/email.test.ts tests/offline-fixtures.test.ts tests/ai-recovery.test.ts",
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "pipeline": "tsx scripts/run-pipeline.ts",

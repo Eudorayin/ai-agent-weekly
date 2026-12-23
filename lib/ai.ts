@@ -16,6 +16,7 @@ import type { PaperEntry } from './arxiv';
 import type { StoryEntry } from './hackernews';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { hasText } from './validate';
 
 /**
  * 统一素材单元 —— 周刊函数只认识这一种形状，不认识"项目"或"论文"。
@@ -638,6 +639,90 @@ const PAPER_TRY_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+type PaperTryIt = PaperAnalysis['tryIt'];
+
+const TRY_IT_MAX_ATTEMPTS = 3;
+const TRY_IT_REQUIRED_FIELDS = ['title', 'description', 'steps', 'timeEstimate'] as const;
+
+/**
+ * 论文「动手验证」片段的完整性检查。模型实测会漏字段（尤其 timeEstimate），
+ * 而 Paper/PaperLocale 表的这四个字段都是必填 String——漏一个，upsert 就抛错，
+ * 连累同一批里后面已分析好的论文一起丢失。所以解析后先过这里，缺字段就重试。
+ */
+export function missingTryItFields(value: unknown): string[] {
+  const tryIt = (value && typeof value === 'object' ? value : {}) as Partial<PaperTryIt>;
+  const missing: string[] = [];
+  if (!hasText(tryIt.title)) missing.push('title');
+  if (!hasText(tryIt.description)) missing.push('description');
+  if (!Array.isArray(tryIt.steps) || tryIt.steps.some((step) => typeof step !== 'string')) {
+    missing.push('steps');
+  }
+  if (!hasText(tryIt.timeEstimate)) missing.push('timeEstimate');
+  return missing;
+}
+
+/** 重试仍不完整时的安全占位：填能通过数据库必填约束的值，不让整篇论文丢掉。 */
+function fallbackTryIt(value: unknown, locale: 'en' | 'zh'): PaperTryIt {
+  const partial = (value && typeof value === 'object' ? value : {}) as Partial<PaperTryIt>;
+  const zh = locale === 'zh';
+  return {
+    title: hasText(partial.title) ? partial.title : (zh ? '动手验证' : 'Try it'),
+    description: hasText(partial.description) ? partial.description : '',
+    steps: Array.isArray(partial.steps)
+      ? partial.steps.filter((step): step is string => typeof step === 'string')
+      : [],
+    timeEstimate: hasText(partial.timeEstimate) ? partial.timeEstimate : (zh ? '待评估' : 'Not estimated'),
+  };
+}
+
+type PaperTryItRequest = {
+  label: string;
+  locale: 'en' | 'zh';
+  system: string;
+  schema: object;
+  userContent: string;
+  maxTokens: number;
+};
+
+/**
+ * 请求 try-it 片段：校验 → 缺字段/坏 JSON 就指明缺了什么再要一次（最多 3 次尝试）→
+ * 仍不完整则用占位补齐并打 warning。网络/凭证错误照旧向上抛，调用方按原逻辑处理。
+ */
+async function requestPaperTryIt(req: PaperTryItRequest): Promise<PaperTryIt> {
+  const retryHint =
+    req.locale === 'zh'
+      ? (missing: string[]) =>
+          `\n\n上一次输出不完整，缺少必填字段：${missing.join('、')}。请重新输出完整 JSON，必须包含 title、description、steps、timeEstimate。`
+      : (missing: string[]) =>
+          `\n\nYour previous response was incomplete — missing required field(s): ${missing.join(', ')}. Return the complete JSON object including title, description, steps and timeEstimate.`;
+
+  let partial: unknown = null;
+  let missing: string[] = [...TRY_IT_REQUIRED_FIELDS];
+  for (let attempt = 0; attempt < TRY_IT_MAX_ATTEMPTS; attempt++) {
+    const note = attempt === 0 ? '' : retryHint(missing);
+    const text = await chat(
+      [
+        { role: 'system', content: withSchema(req.system + note, req.schema) },
+        { role: 'user', content: req.userContent },
+      ],
+      req.maxTokens,
+      `${req.label} (try-it)`,
+    );
+    try {
+      partial = parseJsonResponse<unknown>(text, `${req.label} (try-it)`);
+      missing = missingTryItFields(partial);
+    } catch {
+      partial = null;
+      missing = [...TRY_IT_REQUIRED_FIELDS];
+    }
+    if (missing.length === 0) return partial as PaperTryIt;
+  }
+  console.warn(
+    `     ${req.label} — try-it incomplete after ${TRY_IT_MAX_ATTEMPTS} attempts (missing: ${missing.join(', ')}); saving with placeholder values`,
+  );
+  return fallbackTryIt(partial, req.locale);
+}
+
 export async function analyzePaper(paper: PaperEntry): Promise<PaperAnalysis> {
   const label = paper.arxivId;
   const coreText = await chat(
@@ -650,21 +735,14 @@ export async function analyzePaper(paper: PaperEntry): Promise<PaperAnalysis> {
   );
   const core = parseJsonResponse<Omit<PaperAnalysis, 'tryIt'>>(coreText, `${label} (core)`);
 
-  const tryText = await chat(
-    [
-      {
-        role: 'system',
-        content: withSchema(
-          `${PAPER_SYSTEM}\n\nYou are now ONLY designing the small "try it" verification experiment for the paper the user will describe.`,
-          PAPER_TRY_SCHEMA,
-        ),
-      },
-      { role: 'user', content: paperBrief(paper) },
-    ],
-    2200,
-    `${label} (try-it)`,
-  );
-  const tryIt = parseJsonResponse<PaperAnalysis['tryIt']>(tryText, `${label} (try-it)`);
+  const tryIt = await requestPaperTryIt({
+    label,
+    locale: 'en',
+    system: `${PAPER_SYSTEM}\n\nYou are now ONLY designing the small "try it" verification experiment for the paper the user will describe.`,
+    schema: PAPER_TRY_SCHEMA,
+    userContent: paperBrief(paper),
+    maxTokens: 2200,
+  });
 
   return { ...core, tryIt } as PaperAnalysis;
 }
@@ -735,21 +813,14 @@ export async function analyzePaperZh(paper: PaperEntry): Promise<LocalizedPaperA
   );
   const core = parseJsonResponse<Omit<LocalizedPaperAnalysis, 'tryIt'>>(coreText, label);
 
-  const tryText = await chat(
-    [
-      {
-        role: 'system',
-        content: withSchema(
-          `${PAPER_SYSTEM_ZH}\n\n现在你只需要设计「动手验证」这一个部分。`,
-          PAPER_TRY_SCHEMA_ZH,
-        ),
-      },
-      { role: 'user', content: paperBrief(paper) },
-    ],
-    2200,
-    `${label} (try-it)`,
-  );
-  const tryIt = parseJsonResponse<LocalizedPaperAnalysis['tryIt']>(tryText, `${label} (try-it)`);
+  const tryIt = await requestPaperTryIt({
+    label,
+    locale: 'zh',
+    system: `${PAPER_SYSTEM_ZH}\n\n现在你只需要设计「动手验证」这一个部分。`,
+    schema: PAPER_TRY_SCHEMA_ZH,
+    userContent: paperBrief(paper),
+    maxTokens: 2200,
+  });
 
   return { ...core, tryIt } as LocalizedPaperAnalysis;
 }
