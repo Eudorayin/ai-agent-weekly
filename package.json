@@ -32,7 +32,7 @@
     "postcss": "^8.5.25"
   },
   "devDependencies": {
-    "@types/node": "^22.10.7",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",
     "autoprefixer": "^10.4.20",
