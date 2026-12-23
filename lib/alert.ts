@@ -67,7 +67,7 @@ export async function sendAlert(
       try {
         const resend = new Resend(apiKey);
         const { error } = await resend.emails.send({
-          from: env.NEWSLETTER_FROM ?? 'LearnFromGithub <newsletter@example.com>',
+          from: env.NEWSLETTER_FROM ?? 'AI Agent Weekly <newsletter@example.com>',
           to: recipients,
           subject: alert.subject,
           text: alert.text,

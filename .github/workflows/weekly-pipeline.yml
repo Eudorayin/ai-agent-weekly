@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       publish: ${{ steps.data_check.outputs.publish }}
     steps:
@@ -43,13 +44,69 @@ jobs:
 
       - run: npm ci
 
+      # Generate the client before restoring: the restore step queries row
+      # counts to decide whether the downloaded snapshot is safe to adopt.
+      - run: npx prisma generate
+
+      # Restore the last good run's SQLite so history and subscribers accumulate
+      # across runs without a hosted database. DATABASE_URL is relative to
+      # prisma/schema.prisma, so the file lands in prisma/data/.
+      #
+      # Two guards keep a bad snapshot from poisoning history:
+      #   1. Fail closed — a failed download/unzip is a warning, not a reason to
+      #      continue with a half-written file; we fall back to an empty DB.
+      #   2. Adopt only if the snapshot actually has rows. The workflow-run
+      #      conclusion is not exposed on the artifact object, and even a green
+      #      run can upload an empty DB (data collection is best-effort), so a
+      #      row-count check is the reliable signal. An empty snapshot would
+      #      overwrite good history and break the accumulate-across-runs goal.
+      - name: Restore previous database
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DATABASE_URL: file:./data/prod.db
+        run: |
+          set -e
+          ARTIFACT_ID=$(gh api "repos/$REPO/actions/artifacts?name=learn-from-github-db&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[0].id // empty')
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "No previous database artifact found — starting from an empty database."
+            exit 0
+          fi
+          echo "Restoring database from artifact $ARTIFACT_ID"
+          if ! curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip" \
+              -o /tmp/previous-db.zip; then
+            echo "::warning::Database artifact download failed; starting from an empty database."
+            exit 0
+          fi
+          mkdir -p prisma/data
+          if ! unzip -o -q /tmp/previous-db.zip -d prisma/data; then
+            echo "::warning::Database artifact unzip failed; starting from an empty database."
+            rm -f prisma/data/prod.db
+            exit 0
+          fi
+          if [ ! -f prisma/data/prod.db ]; then
+            echo "::warning::Database artifact contained no prod.db; starting from an empty database."
+            exit 0
+          fi
+          # Prisma db push has not run yet this job; the artifact already has a
+          # schema, so a count query works directly. Guard against a corrupt or
+          # empty snapshot before adopting it.
+          ROWS=$(npx tsx -e 'import { prisma } from "./lib/db"; (async () => { try { const n = await prisma.repo.count() + await prisma.paper.count() + await prisma.story.count(); console.log(n); } catch { console.log(-1); } finally { await prisma.$disconnect(); } })();' 2>/dev/null || echo -1)
+          if [ "$ROWS" -gt 0 ] 2>/dev/null; then
+            echo "Restored $ROWS rows from artifact $ARTIFACT_ID."
+          else
+            echo "::warning::Restored database artifact is empty or unreadable (rows=$ROWS); discarding it and starting from an empty database."
+            rm -f prisma/data/prod.db
+          fi
+          ls -la prisma/data
+
       - name: Prepare database
         env:
           DATABASE_URL: file:./data/prod.db
-        run: |
-          mkdir -p data
-          npx prisma db push --skip-generate
-          npx prisma generate
+        run: npx prisma db push --skip-generate
 
       - name: Run tests
         run: npm test
@@ -63,6 +120,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           NEWSLETTER_FROM: ${{ vars.NEWSLETTER_FROM }}
+          SUBSCRIBERS: ${{ vars.SUBSCRIBERS }}
           SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
           PIPELINE_METRICS_FILE: pipeline-metrics.json
         run: |
@@ -117,11 +175,16 @@ jobs:
       # to keep history across runs.
       # DATABASE_URL is relative to prisma/schema.prisma, so the file lands in
       # prisma/data/prod.db rather than the repo-root data directory.
+      # Only a non-empty, publishable database may become the next restore
+      # source. Uploading on an empty collection would seed a future run with
+      # an empty snapshot and erase accumulated history.
       - name: Upload database artifact
+        if: steps.data_check.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: learn-from-github-db
           path: prisma/data/prod.db
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload Pages artifact

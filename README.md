@@ -162,13 +162,16 @@ CI 分两处，均由 GitHub Actions 自动执行：
 `.github/workflows/weekly-pipeline.yml` 每周一 13:00 UTC 自动跑一次，也可在 Actions 标签手动触发（`workflow_dispatch` 支持配置 `limit` 与是否发信）。完整链路：
 
 ```
-npm test 门禁 → 三源采集（run-weekly.ts）→ SQLite → next build 静态导出 → GitHub Pages 发布
+下载上一期 SQLite artifact → npm test 门禁 → 三源并行采集（run-weekly.ts）→ SQLite → next build 静态导出 → GitHub Pages 发布
 ```
 
 - **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时的 `NEXT_PUBLIC_BASE_PATH` 优先取仓库变量 `BASE_PATH`，否则从仓库名推导（本项目即 `/ai-agent-weekly`），据此注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。依赖与 Actions 版本由 `.github/dependabot.yml` 每周检查并自动提 PR。
-- **Secret / 变量**：要把 `TOKENHUB_API_KEY` 加为仓库 Secret；要发邮件再加 `RESEND_API_KEY`（Secret）与 `NEWSLETTER_FROM`（变量）；`SITE_URL` 为可选变量。本地直接运行不需要任何 Secret。
-- **失败保留上一版**：测试失败、采集/构建失败、或采集后三类数据合计为 0 条时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。SQLite 同时作为 artifact 上传供排查，而非提交进仓库。
-- **跨次保留历史**：当前 SQLite 由 runner 临时生成。若要保留历史，把 `DATABASE_URL` 指向托管 Postgres，并把 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`——列表字段以 JSON 字符串存储，正是为了让这一步只改一行。
+- **Secret / 变量**：要把 `TOKENHUB_API_KEY` 加为仓库 Secret；要发邮件再加 `RESEND_API_KEY`（Secret）与 `NEWSLETTER_FROM`（变量）；`SUBSCRIBERS` 为逗号分隔的订阅邮箱（见下）；`SITE_URL` 为可选变量。本地直接运行不需要任何 Secret。
+- **失败保留上一版**：测试失败、采集/构建失败、采集后三类数据合计为 0 条、或 AI 输出出现严重异常（空标题/空正文等，见 `hasBlockingAnomaly`）时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。
+- **跨次保留历史**：每次运行开头会从最近一期成功的 `learn-from-github-db` artifact 恢复 SQLite（首次运行无 artifact 时从空库开始），因此往期周刊页面会逐期累积，而不是被下一期覆盖。数据库仍不提交进仓库；若需要更强的并发与备份能力，再把 `DATABASE_URL` 指向托管 Postgres 并将 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`（列表字段以 JSON 字符串存储，这一步只需改一行）。
+- **订阅名单**：线上是静态站点，订阅表单用 `mailto:` 把订阅请求发到维护邮箱，不会写入数据库。维护者把确认后的邮箱加入仓库变量 `SUBSCRIBERS`（多个用英文逗号分隔）；发信时代码会合并该变量与数据库中尚存的订阅者，去重后投递，因此名单不随 runner 数据库重建而丢失。定时运行（`schedule`）会自动发信，手动运行只有显式勾选 `send` 才发。
+  - **隐私提示**：`SUBSCRIBERS` 是仓库级变量，对仓库协作者可见，且随 workflow 运行日志存在暴露面。邮箱属于个人信息（PII），请只加入已明确同意订阅的地址；若名单敏感，优先考虑受控的邮件服务或私有名单托管，而不是把它长期明文放在仓库变量里。数据库 artifact 同样含订阅者数据，note 其 30 天保留期与下载权限。
+- **采集并行**：repos / papers / stories 三源在 `run-weekly.ts` 中并行采集，各自写独立的数据表并独立容错；单源失败不会拖停其余两源，但会记为 `COLLECTION_FAILED` 异常。
 
 ## 可观测性与告警（P2）
 
@@ -228,7 +231,7 @@ echo "HEARTBEAT OK: $AGE 天前 ($LAST)"
 ## 目录结构
 
 ```
-app/                    网页、周刊页、论文页、资讯页、订阅接口
+app/                    网页、周刊页、论文页、资讯页（订阅表单为 mailto 形式）
 components/             RepoCard、PaperCard、StoryCard、SubscribeForm、LocaleToggle
 lib/
   ai.ts                 hy4-flash 分析 + 通用周刊函数 + 论文/资讯分析（本次改造核心）
@@ -238,7 +241,7 @@ lib/
   arxiv.ts              arXiv Atom 抓取解析（新增）
   hackernews.ts         HN Algolia API 抓取解析（新增）
   markdown.ts           极简 Markdown → HTML
-  email.ts              Resend 发送 + 邮件模板
+  email.ts              Resend 发送 + 邮件模板 + 订阅名单合并（collectRecipients）
   observability.ts      指标汇总、异常判定与告警消息构造（纯逻辑 + 落盘）
   alert.ts              webhook / 邮件告警投递，无配置时优雅降级
   validate.ts           共享校验规则：hasText / safeNumber / safeUrl / clampList / clampText
@@ -257,6 +260,7 @@ tests/                  node:test 自动化测试套件（npm test，零新增�
   ai-output.test.ts     AI 畸形输出兜底
   views.test.ts         NEW 标记透传与语言回退
   observability.test.ts 异常判定、指标汇总与告警降级
+  email.test.ts         订阅名单合并：去重、大小写、非法地址过滤
 .github/workflows/
   ci.yml                push / PR 回归测试 + 静态导出检查
   weekly-pipeline.yml   每周采集 → 静态重建 → GitHub Pages 发布 + 异常告警
