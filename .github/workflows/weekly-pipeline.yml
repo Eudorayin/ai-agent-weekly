@@ -35,9 +35,9 @@ jobs:
     outputs:
       publish: ${{ steps.data_check.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -143,8 +143,16 @@ jobs:
         run: |
           COUNT=$(npx tsx -e 'import { prisma } from "./lib/db"; (async () => { const n = await prisma.repo.count() + await prisma.paper.count() + await prisma.story.count(); console.log(n); await prisma.$disconnect(); })();')
           echo "Collected rows: $COUNT"
+          # B4: a severe AI output defect (empty title/markdown, absurdly short
+          # markdown) must not replace the last good edition online. The metrics
+          # file is written in run-weekly.ts's finally block on every run.
+          BLOCK=$(npx tsx -e 'import { readFileSync } from "node:fs"; import { hasBlockingAnomaly, type PipelineMetrics } from "./lib/observability"; try { const m = JSON.parse(readFileSync("pipeline-metrics.json", "utf8")) as PipelineMetrics; console.log(hasBlockingAnomaly(m) ? "true" : "false"); } catch { console.log("false"); }')
+          echo "Blocking AI anomaly: $BLOCK"
           if [ "$COUNT" -eq 0 ]; then
             echo "::warning::No data collected; skipping publish to keep the last good site online."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif [ "$BLOCK" = "true" ]; then
+            echo "::error::Severe AI output anomaly; skipping publish to keep the last good site online."
             echo "publish=false" >> "$GITHUB_OUTPUT"
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
@@ -156,7 +164,7 @@ jobs:
         if: steps.data_check.outputs.publish == 'true'
         env:
           DATABASE_URL: file:./data/prod.db
-          NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
+          NEXT_PUBLIC_BASE_PATH: ${{ vars.BASE_PATH || format('/{0}', github.event.repository.name) }}
           SITE_URL: ${{ vars.SITE_URL || 'https://eudorayin.github.io/ai-agent-weekly/' }}
         run: |
           npm run build
@@ -220,9 +228,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -246,3 +254,18 @@ jobs:
           PIPELINE_METRICS_FILE: pipeline-metrics.json
           PIPELINE_JOB_RESULTS: ${{ needs.run.result }},${{ needs.deploy.result }}
         run: npx tsx scripts/report-alert.ts
+
+      - name: Heartbeat ping (dead man's switch)
+        env:
+          HEARTBEAT_PING_URL: ${{ secrets.HEARTBEAT_PING_URL }}
+          PIPELINE_JOB_RESULTS: ${{ needs.run.result }},${{ needs.deploy.result }}
+        run: |
+          if [ -z "$HEARTBEAT_PING_URL" ]; then
+            echo "::warning::HEARTBEAT_PING_URL not set; external heartbeat disabled"
+            exit 0
+          fi
+          if echo "$PIPELINE_JOB_RESULTS" | grep -Eq 'failure|cancelled'; then
+            curl -fsS -m 10 "${HEARTBEAT_PING_URL}/fail" || echo "::warning::heartbeat fail ping failed"
+          else
+            curl -fsS -m 10 "$HEARTBEAT_PING_URL" || echo "::warning::heartbeat ping failed"
+          fi

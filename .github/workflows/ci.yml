@@ -8,9 +8,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -33,5 +33,5 @@ jobs:
       - name: Verify static export (with Pages basePath)
         env:
           DATABASE_URL: file:./data/prod.db
-          NEXT_PUBLIC_BASE_PATH: /ai-agent-weekly
+          NEXT_PUBLIC_BASE_PATH: ${{ vars.BASE_PATH || format('/{0}', github.event.repository.name) }}
         run: npm run build

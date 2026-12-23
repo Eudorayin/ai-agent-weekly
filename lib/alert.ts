@@ -85,3 +85,16 @@ export async function sendAlert(
   result.delivered = result.channels.length > 0;
   return result;
 }
+
+/**
+ * GitHub Actions error annotation for a dead alert channel (issue #7 B1).
+ * Kept pure so tests can assert the exact wire format without running the reporter.
+ * GitHub requires %, CR and LF to be percent-encoded inside annotation messages.
+ * Returns undefined when delivery succeeded, so callers print nothing on the happy path.
+ */
+export function deliveryFailureAnnotation(delivery: AlertDelivery): string | undefined {
+  if (delivery.delivered) return undefined;
+  const detail = delivery.reason || delivery.errors.join('; ') || 'unknown delivery failure';
+  const encoded = detail.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  return `::error::[alert] Alert channel failed: ${encoded}`;
+}

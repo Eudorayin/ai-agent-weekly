@@ -6,7 +6,7 @@
  * Exits 0 on purpose: a failed alert channel must not mask the real failure.
  */
 import { readFileSync } from 'node:fs';
-import { sendAlert } from '../lib/alert';
+import { deliveryFailureAnnotation, sendAlert } from '../lib/alert';
 import {
   ANOMALY,
   buildAlert,
@@ -54,7 +54,10 @@ async function main() {
   if (delivery.delivered) {
     console.log(`[alert] Delivered via ${delivery.channels.join(', ')}.`);
   } else {
-    console.warn(`[alert] Not delivered: ${delivery.reason ?? delivery.errors.join('; ')}`);
+    // Surface the dead channel on the Actions page without failing the job:
+    // the reporter must not mask the pipeline's own success/failure verdict.
+    const annotation = deliveryFailureAnnotation(delivery);
+    if (annotation) console.log(annotation);
   }
 }
 

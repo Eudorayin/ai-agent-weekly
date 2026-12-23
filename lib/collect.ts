@@ -36,6 +36,33 @@ export type PaperCollectOptions = {
 export type StoryCollectOptions = { limit: number; force: boolean; zh: boolean };
 export type CollectResult = { analyzed: number };
 
+/**
+ * 逐条保存、单条失败不拖垮整批：已成功的留在库里，失败项处理完后汇总抛出，
+ * 让 collectStage 记进 COLLECTION_FAILED —— 既不把整批已分析结果丢掉，也不静默。
+ */
+export async function saveEachOrThrow<T>(
+  items: T[],
+  labelOf: (item: T) => string,
+  kind: string,
+  save: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  const failures: string[] = [];
+  for (const [index, item] of items.entries()) {
+    try {
+      await save(item, index);
+    } catch (error) {
+      if (error instanceof MissingCredentialsError) throw error;
+      const label = labelOf(item);
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${label}: ${message}`);
+      console.error(`     ${label} — save failed: ${message}`);
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(`${failures.length}/${items.length} ${kind} failed to save (${failures.join('; ')})`);
+  }
+}
+
 /** 抓取 trending → 补全 → 分析 → 存库（含中文版）。 */
 export async function collectRepos(
   opts: RepoCollectOptions,
@@ -95,7 +122,7 @@ export async function collectRepos(
   });
   const rankBase = (lastRank?.rank ?? -1) + 1;
   const repoIds = new Map<string, string>();
-  for (const [index, { repo, analysis }] of analyzed.entries()) {
+  await saveEachOrThrow(analyzed, ({ repo }) => repo.fullName, 'repos', async ({ repo, analysis }, index) => {
     const data = {
       owner: repo.owner,
       name: repo.name,
@@ -126,8 +153,8 @@ export async function collectRepos(
       update: data,
     });
     repoIds.set(repo.fullName, saved.id);
-  }
-  console.log(`     Saved ${analyzed.length} repos.`);
+  });
+  console.log(`     Saved ${repoIds.size} repos.`);
 
   if (opts.zh && analyzed.length > 0) {
     console.log('\n     Writing Chinese editions...');
@@ -203,7 +230,7 @@ export async function collectPapers(
   });
   const rankBase = (lastRank?.rank ?? -1) + 1;
   const paperIds = new Map<string, string>();
-  for (const [index, { paper, analysis }] of analyzed.entries()) {
+  await saveEachOrThrow(analyzed, ({ paper }) => paper.arxivId, 'papers', async ({ paper, analysis }, index) => {
     const data = {
       title: paper.title,
       authors: JSON.stringify(paper.authors),
@@ -229,8 +256,8 @@ export async function collectPapers(
       update: data,
     });
     paperIds.set(paper.arxivId, saved.id);
-  }
-  console.log(`     Saved ${analyzed.length} papers.`);
+  });
+  console.log(`     Saved ${paperIds.size} papers.`);
 
   if (opts.zh && analyzed.length > 0) {
     console.log('\n     Writing Chinese editions...');
@@ -307,7 +334,7 @@ export async function collectStories(
   });
   const rankBase = (lastRank?.rank ?? -1) + 1;
   const storyIds = new Map<string, string>();
-  for (const [index, { story, analysis }] of analyzed.entries()) {
+  await saveEachOrThrow(analyzed, ({ story }) => story.objectId, 'stories', async ({ story, analysis }, index) => {
     const data = {
       title: story.title,
       url: story.url,
@@ -330,8 +357,8 @@ export async function collectStories(
       update: data,
     });
     storyIds.set(story.objectId, saved.id);
-  }
-  console.log(`     Saved ${analyzed.length} stories.`);
+  });
+  console.log(`     Saved ${storyIds.size} stories.`);
 
   if (opts.zh && analyzed.length > 0) {
     console.log('\n     Writing Chinese editions...');

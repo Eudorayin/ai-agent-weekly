@@ -165,9 +165,9 @@ CI 分两处，均由 GitHub Actions 自动执行：
 下载上一期 SQLite artifact → npm test 门禁 → 三源并行采集（run-weekly.ts）→ SQLite → next build 静态导出 → GitHub Pages 发布
 ```
 
-- **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时通过 `NEXT_PUBLIC_BASE_PATH=/ai-agent-weekly` 注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。
+- **线上地址**：`https://eudorayin.github.io/ai-agent-weekly/`（仓库 Pages 源设为 GitHub Actions）。构建时的 `NEXT_PUBLIC_BASE_PATH` 优先取仓库变量 `BASE_PATH`，否则从仓库名推导（本项目即 `/ai-agent-weekly`），据此注入 `basePath` / `assetPrefix`，本地开发与根路径部署不受影响；`SITE_URL` 默认指向该地址，可用仓库变量覆盖。依赖与 Actions 版本由 `.github/dependabot.yml` 每周检查并自动提 PR。
 - **Secret / 变量**：要把 `TOKENHUB_API_KEY` 加为仓库 Secret；要发邮件再加 `RESEND_API_KEY`（Secret）与 `NEWSLETTER_FROM`（变量）；`SUBSCRIBERS` 为逗号分隔的订阅邮箱（见下）；`SITE_URL` 为可选变量。本地直接运行不需要任何 Secret。
-- **失败保留上一版**：测试失败、采集/构建失败、或采集后三类数据合计为 0 条时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。
+- **失败保留上一版**：测试失败、采集/构建失败、采集后三类数据合计为 0 条、或 AI 输出出现严重异常（空标题/空正文等，见 `hasBlockingAnomaly`）时，`deploy` job 都不会执行，Pages 保持在线的上一个成功版本；`concurrency: cancel-in-progress: false` 避免并发部署相互覆盖。
 - **跨次保留历史**：每次运行开头会从最近一期成功的 `learn-from-github-db` artifact 恢复 SQLite（首次运行无 artifact 时从空库开始），因此往期周刊页面会逐期累积，而不是被下一期覆盖。数据库仍不提交进仓库；若需要更强的并发与备份能力，再把 `DATABASE_URL` 指向托管 Postgres 并将 `prisma/schema.prisma` 的 `provider` 改为 `postgresql`（列表字段以 JSON 字符串存储，这一步只需改一行）。
 - **订阅名单**：线上是静态站点，订阅表单用 `mailto:` 把订阅请求发到维护邮箱，不会写入数据库。维护者把确认后的邮箱加入仓库变量 `SUBSCRIBERS`（多个用英文逗号分隔）；发信时代码会合并该变量与数据库中尚存的订阅者，去重后投递，因此名单不随 runner 数据库重建而丢失。定时运行（`schedule`）会自动发信，手动运行只有显式勾选 `send` 才发。
   - **隐私提示**：`SUBSCRIBERS` 是仓库级变量，对仓库协作者可见，且随 workflow 运行日志存在暴露面。邮箱属于个人信息（PII），请只加入已明确同意订阅的地址；若名单敏感，优先考虑受控的邮件服务或私有名单托管，而不是把它长期明文放在仓库变量里。数据库 artifact 同样含订阅者数据，note 其 30 天保留期与下载权限。
@@ -190,6 +190,43 @@ CI 分两处，均由 GitHub Actions 自动执行：
 异常码固定为 `COLLECTION_FAILED`、`AI_OUTPUT_ANOMALY`、`NO_DATA`、`WORKFLOW_FAILURE`，便于按码检索与过滤。要验证告警链路，可在 `workflow_dispatch` 时临时制造一次数据源失败（例如把 `TOKENHUB_API_KEY` 留空），观察 `notify` job 是否按配置通道发出通知。
 
 已实测：2026-12-22 手动 `workflow_dispatch`（留空 `TOKENHUB_API_KEY` 制造失败，run `51001182049`），`notify` job 在约 1 分钟内成功投递告警邮件，链路 `失败 → 指标 artifact → 告警通知` 打通。
+
+### 心跳检查：谁在监控监控者（B2）
+
+上面的告警只有在 workflow 真的跑起来时才会发出。GitHub 会停用长期无活动仓库的定时任务，一旦 cron 被暂停，站点和告警会一起安静下来——**不能再写一个 GitHub cron 去盯它，因为会一起被停**。因此检测必须来自「不归 GitHub 管」的外部时钟：
+
+- **已启用：反向心跳（Healthchecks.io）**——GitHub 每次跑完只负责发一个「我还活着」的 ping，**计时与报警全在外部服务**，不依赖 GitHub 的调度器。配置方法：
+  1. 在 https://healthchecks.io 建一个 check：Schedule 选 Simple，Period **8 days**、Grace Time **2 days**（合计 10 天，对齐 `HEARTBEAT_MAX_AGE_DAYS = 10`），在 Integrations 里配好 Email / webhook。
+  2. 把该 check 的 Ping URL 存为仓库 Secret `HEARTBEAT_PING_URL`（Settings → Secrets and variables → Actions）。它等同于密码，不能写进公开 workflow，否则别人也能替你「报平安」。
+  3. `weekly-pipeline.yml` 的 `notify` job 末尾会在正常/跳过时 `curl` 该 URL 报平安，在 `run`/`deploy` 失败或取消时请求 `${HEARTBEAT_PING_URL}/fail` 立即报警。B4 拦截导致 `deploy: skipped` 时流水线确实跑过，仍照常报平安；只有整个 cron 没跑才会超时告警。
+  4. Secret 未配置或 ping 请求失败时输出 `::warning::` 而不让 job 变红；此时外部时钟收不到 ping 仍会超时报警，不会形成新的静默盲区。
+- **备选：外部定时环境主动拨测**：在自有服务器 crontab / 云函数每天跑下面这段脚本，读 GitHub 公开 REST API，超阈值时由**外部机器自己的通道**发通知。
+- **人工兜底**：每周二看一眼线上首页的最新一期日期；或在本地执行同样的发布时间检查。
+
+判定阈值与 `HEARTBEAT_MAX_AGE_DAYS = 10`（`lib/observability.ts` 的 `heartbeatStatus()`）一致：每周一 13:00 UTC 跑一次，7 天周期 + 容忍漏跑一周 + 3 天缓冲 = 10 天；单次偶发延迟不会误报，真正停摆则在错过一周后几天内被发现。
+
+```bash
+#!/usr/bin/env bash
+# 放在外部定时环境每天执行一次（Linux / GNU date）
+set -euo pipefail
+REPO="Eudorayin/ai-agent-weekly"
+MAX_AGE_DAYS=10
+LAST=$(curl -fsS "https://api.github.com/repos/$REPO/actions/workflows/weekly-pipeline.yml/runs?status=success&per_page=1" \
+  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{
+      const r=JSON.parse(s).workflow_runs?.[0];
+      if(!r){console.error('no successful weekly-pipeline run');process.exit(1)}
+      console.log(r.created_at);
+    })")
+AGE=$(( ( $(date -u +%s) - $(date -u -d "$LAST" +%s) ) / 86400 ))
+if [ "$AGE" -gt "$MAX_AGE_DAYS" ]; then
+  echo "HEARTBEAT STALE: weekly-pipeline 上次成功运行在 $AGE 天前 ($LAST)" >&2
+  # 在此接外部通知渠道（邮件 / webhook / 手机推送）
+  exit 1
+fi
+echo "HEARTBEAT OK: $AGE 天前 ($LAST)"
+```
+
+`curl` 失败、无成功运行记录、时间戳损坏都会让脚本非 0 退出，按「需要人工检查」处理，不伪装成健康。若要把阈值改得更紧或更松，同步修改 `HEARTBEAT_MAX_AGE_DAYS` 与脚本里的 `MAX_AGE_DAYS`。
 
 ## 目录结构
 

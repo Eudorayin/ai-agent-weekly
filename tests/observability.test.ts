@@ -10,14 +10,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sendAlert } from '../lib/alert';
+import { deliveryFailureAnnotation, sendAlert } from '../lib/alert';
 import {
   ANOMALY,
   buildAlert,
   detectAnomalies,
   emptyMetrics,
   formatSummary,
+  hasBlockingAnomaly,
   hasData,
+  HEARTBEAT_MAX_AGE_DAYS,
+  heartbeatStatus,
   shouldAlert,
   toJsonLine,
   totalCount,
@@ -120,6 +123,36 @@ describe('指标与异常判定', () => {
     });
   });
 
+  it('空标题/空正文/过短 markdown 判定为阻断发布', () => {
+    for (const defect of [
+      'empty title',
+      'empty markdown',
+      'markdown suspiciously short (42 chars)',
+    ]) {
+      const metrics = { ...healthy, anomalies: [`${ANOMALY.AI_OUTPUT_ANOMALY}: ${defect}`] };
+      assert.equal(hasBlockingAnomaly(metrics), true, defect);
+    }
+  });
+
+  it('过长类异常有下游截断兜底，不阻断发布', () => {
+    const metrics = {
+      ...healthy,
+      anomalies: [
+        `${ANOMALY.AI_OUTPUT_ANOMALY}: title too long (300)`,
+        `${ANOMALY.AI_OUTPUT_ANOMALY}: markdown suspiciously long (60000 chars)`,
+      ],
+    };
+    assert.equal(hasBlockingAnomaly(metrics), false);
+  });
+
+  it('非 AI 异常与健康指标不触发发布阻断', () => {
+    assert.equal(hasBlockingAnomaly(healthy), false);
+    assert.equal(
+      hasBlockingAnomaly({ ...healthy, anomalies: [`${ANOMALY.NO_DATA}: none`] }),
+      false,
+    );
+  });
+
   it('emptyMetrics 在缺少指标文件时给出 WORKFLOW_FAILURE', () => {
     const metrics = emptyMetrics('setup failed');
     assert.equal(metrics.status, 'failure');
@@ -201,6 +234,48 @@ describe('告警投递与指标落盘', () => {
     }
   });
 
+  it('投递失败时生成 ::error:: 注解，让 Actions 页面标红告警通道故障', async () => {
+    const stub = (async () => new Response('bad', { status: 503 })) as unknown as typeof fetch;
+    const delivery = await sendAlert(
+      buildAlert(healthy),
+      { ALERT_WEBHOOK_URL: 'https://hooks.example.test/alert' },
+      stub,
+    );
+    const annotation = deliveryFailureAnnotation(delivery);
+    assert.ok(annotation, 'failed delivery must produce an annotation');
+    assert.match(annotation, /^::error::/);
+    assert.match(annotation, /Alert channel failed: webhook: HTTP 503/);
+  });
+
+  it('无通道配置时同样标红，注解携带 reason', async () => {
+    const delivery = await sendAlert(buildAlert(healthy), {});
+    const annotation = deliveryFailureAnnotation(delivery);
+    assert.ok(annotation);
+    assert.match(annotation, /::error::.*no alert channel configured/);
+  });
+
+  it('投递成功时不产生注解，避免噪声遮盖主流程', async () => {
+    const stub = (async () => new Response('ok', { status: 200 })) as unknown as typeof fetch;
+    const delivery = await sendAlert(
+      buildAlert(healthy),
+      { ALERT_WEBHOOK_URL: 'https://hooks.example.test/alert' },
+      stub,
+    );
+    assert.equal(deliveryFailureAnnotation(delivery), undefined);
+  });
+
+  it('注解对 % CR LF 做百分号编码，保证单行注解不被注入', () => {
+    const annotation = deliveryFailureAnnotation({
+      delivered: false,
+      channels: [],
+      errors: ['webhook: bad\nsecond line 100%'],
+    });
+    assert.ok(annotation);
+    assert.match(annotation, /%0A/);
+    assert.match(annotation, /100%25/);
+    assert.ok(!annotation?.includes('\n'), 'annotation must stay on one line');
+  });
+
   it('writeMetrics 同时写入指标文件与 GitHub step summary', () => {
     const dir = mkdtempSync(join(tmpdir(), 'weekly-metrics-'));
     try {
@@ -215,5 +290,34 @@ describe('告警投递与指标落盘', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('心跳新鲜度自检（B2）', () => {
+  const now = new Date('2026-12-22T13:00:00.000Z');
+
+  it('默认阈值容忍一次漏跑：7 天前成功仍判健康，超过 10 天判停摆', () => {
+    assert.equal(HEARTBEAT_MAX_AGE_DAYS, 10);
+    assert.equal(heartbeatStatus('2026-12-15T13:00:00.000Z', now).ok, true);
+    assert.equal(heartbeatStatus('2026-12-12T13:00:00.000Z', now).ok, true);
+    const stale = heartbeatStatus('2026-12-11T13:00:00.000Z', now);
+    assert.equal(stale.ok, false);
+    assert.equal(stale.ageDays, 11);
+    assert.match(stale.reason, /11 days ago/);
+  });
+
+  it('从未成功运行或时间戳损坏时按停摆处理，不伪装成健康', () => {
+    for (const value of [null, undefined, '', 'not-a-date']) {
+      const status = heartbeatStatus(value, now);
+      assert.equal(status.ok, false);
+      assert.equal(status.ageDays, null);
+    }
+  });
+
+  it('支持外部拨测自定义阈值，且未来时间戳不算停摆', () => {
+    assert.equal(heartbeatStatus('2026-12-20T13:00:00.000Z', now, 3).ok, true);
+    assert.equal(heartbeatStatus('2026-12-18T13:00:00.000Z', now, 3).ok, false);
+    assert.equal(heartbeatStatus('2026-12-20T13:00:00.000Z', now, 3).ageDays, 2);
+    assert.equal(heartbeatStatus('2026-12-23T13:00:00.000Z', now).ok, true);
   });
 });
